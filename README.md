@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">장거리 연애 커플을 위한 2인 전용 프라이빗 웹 및 Android 앱 (배포 전 지속 개발 중)</p>
+<p align="center">장거리 연애 커플을 위한 2인 전용 프라이빗 웹 및 Android 애플리케이션</p>
 
 <p align="center">
   Next.js 16 | TypeScript | tRPC | Prisma | Postgres(Supabase) | Capacitor | Stripe
@@ -40,7 +40,7 @@
 
 ## 핵심 설계
 
-### 1. tRPC spaceProcedure 권한 경계와 전 테이블 RLS
+### 1. tRPC spaceProcedure 공간 단위 인가 미들웨어와 전 테이블 RLS
 
 모든 공간 데이터의 접근 제어는 요청자가 해당 공간(Space)의 멤버인지 검증하는 단일 규칙에 따릅니다. 페어링과 헬스 체크를 제외한 모든 기능 라우터는 tRPC 미들웨어 `spaceProcedure` 위에서 동작해 라우터별 권한 확인 누락을 막습니다([`src/server/trpc/init.ts`](src/server/trpc/init.ts)).
 
@@ -108,7 +108,7 @@ flowchart TB
     A["Android 앱<br/>(Capacitor 웹뷰 + Kotlin 위젯 및 결제 플러그인)"]
   end
   subgraph Vercel["Next.js 16 (App Router) on Vercel"]
-    T["tRPC v11 라우터<br/>spaceProcedure 권한 경계"]
+    T["tRPC v11 라우터<br/>spaceProcedure 공간 인가 미들웨어"]
     API["Route Handlers<br/>auth, webhooks, widget, health"]
   end
   DB[("Supabase Postgres<br/>Prisma 7, 전 테이블 RLS")]
