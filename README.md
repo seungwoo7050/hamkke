@@ -11,6 +11,10 @@
   Next.js 16 | TypeScript | tRPC | Prisma | Postgres(Supabase) | Capacitor | Stripe
 </p>
 
+<p align="center">
+  <a href="https://hamkke-sooty.vercel.app"><strong>라이브 데모: https://hamkke-sooty.vercel.app</strong></a>
+</p>
+
 <p align="center"><img src="assets/screenshots/screens-light.png" alt="첫 화면, 우리, 대화, 기억 탭" width="860"></p>
 
 ## 한눈에 보기
