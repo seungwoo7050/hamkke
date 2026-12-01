@@ -34,7 +34,12 @@ name: CI
 
 on:
   push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 */3 * *"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -50,6 +55,7 @@ env:
 jobs:
   # 시크릿은 job의 if에서 직접 읽을 수 없어 여기서 있는지만 output으로 내보낸다.
   secrets:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       deploy: ${{ steps.check.outputs.deploy }}
@@ -69,6 +75,7 @@ jobs:
           fi
 
   check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -96,6 +103,7 @@ jobs:
       - run: npm run build
 
   e2e:
+    if: github.event_name != 'schedule'
     needs: [check]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -143,6 +151,7 @@ jobs:
     needs: [secrets, check, e2e]
     if: >-
       !cancelled()
+      && github.event_name != 'schedule'
       && github.ref == 'refs/heads/main'
       && needs.secrets.outputs.deploy == 'true'
       && needs.check.result == 'success'
@@ -180,7 +189,11 @@ jobs:
         shell: bash
         run: |
           # stdout에는 배포 주소만 나온다(진행 상황은 stderr).
-          url=$(npx --yes "$VERCEL_CLI" deploy --prod --skip-domain --token="$VERCEL_TOKEN" | tail -n 1)
+          url=$(npx --yes "$VERCEL_CLI" deploy --yes --prod --skip-domain --token="$VERCEL_TOKEN" | tail -n 1)
+          if [[ ! "$url" =~ ^https:// ]]; then
+            echo "::error::유효하지 않은 배포 URL: $url"
+            exit 1
+          fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "새 배포: $url"
       - name: 운영 DB 마이그레이션(도메인을 넘기기 전에)
@@ -193,4 +206,22 @@ jobs:
         run: npx --yes "$VERCEL_CLI" promote "${{ steps.deploy.outputs.url }}" --yes --token="$VERCEL_TOKEN"
       - name: 공개 주소로 확인
         if: vars.PRODUCTION_URL != ''
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ""
+        run: |
+          scripts/smoke-deploy.sh "${{ vars.PRODUCTION_URL }}"
+          {
+            echo "## 운영 배포 완료"
+            echo "- 공개 주소: ${{ vars.PRODUCTION_URL }}"
+            echo "- 배포 URL: ${{ steps.deploy.outputs.url }}"
+            echo "- 헬스 체크: \`/api/health\`, \`/login\`, \`/legal/privacy\` 200 OK"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  keepalive:
+    if: github.event_name == 'schedule' && vars.PRODUCTION_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: 운영 서버·DB 활성 유지 스모크 테스트
         run: scripts/smoke-deploy.sh "${{ vars.PRODUCTION_URL }}"

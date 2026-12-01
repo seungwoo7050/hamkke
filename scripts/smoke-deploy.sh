@@ -18,23 +18,33 @@ if [ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]; then
   headers=(-H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET")
 fi
 
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
 check() {
-  local path="$1" code=""
+  local path="$1" expect_body="${2:-}" code="" body=""
   # 막 만든 배포는 첫 요청이 콜드 스타트라 몇 번 다시 시도한다.
   for i in 1 2 3 4 5 6; do
-    code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 ${headers[@]+"${headers[@]}"} "$base$path" || true)
-    [ "$code" = "200" ] && { echo "$path $code"; return 0; }
+    : > "$tmp"
+    code=$(curl -sS -o "$tmp" -w "%{http_code}" --max-time 20 ${headers[@]+"${headers[@]}"} "$base$path" || true)
+    if [ "$code" = "200" ]; then
+      if [ -z "$expect_body" ] || grep -qE "$expect_body" "$tmp"; then
+        echo "$path $code"
+        return 0
+      fi
+    fi
     echo "$path $code ($i) 다시 시도"
     sleep 5
   done
+  body=$(head -c 200 "$tmp" 2>/dev/null | tr '\n' ' ' || true)
   if [ "$code" = "401" ]; then
     echo "::error::${path}가 401 - 배포 보호에 막혔다. VERCEL_AUTOMATION_BYPASS_SECRET 시크릿을 넣는다."
   else
-    echo "::error::${path}가 ${code}를 줬다."
+    echo "::error::${path}가 ${code}를 줬다 (body: ${body})"
   fi
   return 1
 }
 
-check /api/health
+check /api/health '"status"[[:space:]]*:[[:space:]]*"ok"'
 check /login
 check /legal/privacy
