@@ -36,7 +36,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   }
 
   return (
-    <main className="flex flex-1 flex-col justify-center gap-8 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
       <Logo className="text-xl" />
       {deleted === "1" && (
         <p role="status" className="bg-muted text-foreground rounded-lg px-4 py-3 text-sm">

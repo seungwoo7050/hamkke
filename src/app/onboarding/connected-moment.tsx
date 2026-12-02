@@ -19,7 +19,7 @@ export function ConnectedMoment() {
   return (
     <div
       role="status"
-      className="bg-background fixed inset-0 z-50 flex flex-col justify-center gap-6 px-6 py-16"
+      className="bg-background fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 px-6 py-16"
     >
       <div className="relative w-full max-w-md overflow-hidden rounded-3xl">
         <SceneIllustration scene="apart" sizes="(min-width: 30rem) 28rem, 100vw" />

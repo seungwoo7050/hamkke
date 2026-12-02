@@ -16,7 +16,7 @@ export default async function Home() {
   const t = await getTranslations("landing");
 
   return (
-    <main className="flex flex-1 flex-col justify-center gap-8 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
       <div className="w-full max-w-md overflow-hidden rounded-3xl">
         <SceneIllustration scene="together" sizes="(min-width: 30rem) 28rem, 100vw" priority />
       </div>

@@ -24,7 +24,7 @@ export default async function DeleteAccountPage() {
   }
 
   return (
-    <main className="flex flex-1 flex-col gap-8 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-8 px-6 py-16">
       <Wordmark className="mx-auto" />
       <div className="flex flex-col gap-3">
         <h1 className="text-foreground text-3xl font-semibold tracking-tight">{t("title")}</h1>

@@ -18,7 +18,7 @@ export default async function OnboardingPage() {
   const t = await getTranslations("onboarding");
 
   return (
-    <main className="flex flex-1 flex-col justify-center gap-8 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
       {/* 떨어져 있어도 휴대폰 너머로 실이 이어진 두 사람 - 연결하면 나란히 앉는다. */}
       <div className="w-full max-w-md overflow-hidden rounded-3xl">
         <SceneIllustration scene="apart" sizes="(min-width: 30rem) 28rem, 100vw" priority />
