@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { auth, emailLoginEnabled, signIn } from "@/auth";
+import { emailLoginEnabled, getSession, signIn } from "@/auth";
 import { Logo } from "@/components/brand/logo";
+import { LocaleSwitcher } from "@/components/locale-switcher";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getTranslations } from "next-intl/server";
@@ -11,7 +12,7 @@ import { clientIpFrom, magicLinkChecks } from "@/server/magic-link-limit";
 import { retryAfterMs } from "@/server/rate-limit";
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const session = await auth();
+  const session = await getSession();
   if (session?.user) {
     redirect("/onboarding");
   }
@@ -38,8 +39,11 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   }
 
   return (
-    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
-      <Logo className="text-xl" />
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-12">
+      <div className="flex items-center justify-between gap-3">
+        <Logo className="text-xl" />
+        <LocaleSwitcher />
+      </div>
       {deleted === "1" && (
         <p role="status" className="bg-muted text-foreground rounded-lg px-4 py-3 text-sm">
           {t("deleted")}

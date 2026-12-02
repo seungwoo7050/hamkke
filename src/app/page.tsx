@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
-import { auth } from "@/auth";
+import { getSession } from "@/auth";
 import { LatinWordmark } from "@/components/brand/latin-wordmark";
 import { SceneIllustration } from "@/components/brand/scene-illustration";
+import { LocaleSwitcher } from "@/components/locale-switcher";
 import { Button } from "@/components/ui/button";
 import { getCurrentPairingStatus } from "@/server/pairing/current-status";
 
 export default async function Home() {
-  const session = await auth();
+  const session = await getSession();
   if (session?.user) {
     const status = await getCurrentPairingStatus();
     redirect(status.status === "active" ? "/home" : "/onboarding");
@@ -16,7 +17,10 @@ export default async function Home() {
   const t = await getTranslations("landing");
 
   return (
-    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-12">
+      <div className="flex justify-end">
+        <LocaleSwitcher />
+      </div>
       <div className="relative w-full max-w-md overflow-hidden rounded-3xl shadow-(--shadow-soft) after:pointer-events-none after:absolute after:inset-0 after:rounded-3xl after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12">
         <SceneIllustration
           scene="together"

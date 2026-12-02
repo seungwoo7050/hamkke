@@ -1,3 +1,4 @@
+import { cache } from "react";
 import NextAuth, { type DefaultSession } from "next-auth";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import Google from "next-auth/providers/google";
@@ -60,3 +61,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 });
+
+/**
+ * 한 요청 안에서 auth()가 여러 번(RootLayout·HomeLayout·tRPC 등) 호출돼도
+ * DB Session 조회는 1회만 수행하도록 React.cache로 묶는다.
+ */
+export const getSession = cache(auth);

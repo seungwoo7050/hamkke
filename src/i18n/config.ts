@@ -7,6 +7,9 @@ export type Locale = (typeof LOCALES)[number];
 /** 아무 단서도 없을 때 - 한국어가 기본 언어다. */
 export const DEFAULT_LOCALE: Locale = "ko";
 
+/** 비로그인 상태 언어 전환 및 로그인 후 동기화에 쓰는 쿠키 이름. */
+export const LOCALE_COOKIE = "hamkke-locale";
+
 /** 언어 선택 UI에서는 각 언어를 그 언어로 쓴다(영어 화면에서도 "한국어"). */
 export const LOCALE_NAMES: Record<Locale, string> = {
   ko: "한국어",
