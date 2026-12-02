@@ -8,6 +8,7 @@ import { chatMessageCheck, uploadUrlCheck } from "@/server/request-limits";
 import { assertStorageAvailable } from "@/server/storage-quota";
 import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { runAfterResponse } from "@/server/after-response";
 import { assertNotDemoUser, replyAsDemoBotToChat } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import type { TRPCContext } from "../context";
@@ -90,18 +91,21 @@ export const chatRouter = router({
 
       await broadcastToSpace(ctx.space.id, "message", message);
 
-      // 상대가 탭을 닫아뒀거나 백그라운드에 있어도 받을 수 있도록 푸시도 시도한다.
-      await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, () => ({
-        title: "Hamkke",
-        body: input.content.length > 40 ? `${input.content.slice(0, 40)}…` : input.content,
-      })).catch(reportError("push.chat"));
-
-      await replyAsDemoBotToChat({
-        spaceId: ctx.space.id,
-        senderId: ctx.session.user.id,
-        content: input.content,
-        locale: ctx.locale,
-      }).catch(reportError("demo.chat"));
+      // 푸시 발송과 데모 봇 답장은 응답 반환 뒤 백그라운드(after)로 처리해 전송 지연을 줄인다.
+      await runAfterResponse(() =>
+        Promise.all([
+          sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, () => ({
+            title: "Hamkke",
+            body: input.content.length > 40 ? `${input.content.slice(0, 40)}…` : input.content,
+          })).catch(reportError("push.chat")),
+          replyAsDemoBotToChat({
+            spaceId: ctx.space.id,
+            senderId: ctx.session.user.id,
+            content: input.content,
+            locale: ctx.locale,
+          }).catch(reportError("demo.chat")),
+        ]),
+      );
 
       return message;
     }),

@@ -4,7 +4,10 @@ import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { auth, signOut } from "@/auth";
 import { getRequestLocale } from "@/i18n/request-locale";
+import { reportError } from "@/lib/report-error";
+import { runAfterResponse } from "@/server/after-response";
 import {
+  cleanupExpiredDemos,
   createDemoSession,
   deleteDemoAccount,
   isDemoEmail,
@@ -44,6 +47,7 @@ export async function startDemoAction() {
 
   const locale = await getRequestLocale();
   const { sessionToken, expires } = await createDemoSession(locale);
+  await runAfterResponse(() => cleanupExpiredDemos().catch(reportError("demo.cleanup")));
 
   const secure = await isHttpsRequest();
   const cookieName = secure ? "__Secure-authjs.session-token" : "authjs.session-token";

@@ -11,6 +11,7 @@ import { josa } from "@/lib/josa";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { runAfterResponse } from "@/server/after-response";
 import { replyAsDemoBotToQuestion } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
@@ -75,28 +76,31 @@ export const questionRouter = router({
         dateKey,
       });
 
-      // 질문 답변 알림(PRD §3.6). 알림 실패가 답변 저장을 막으면 안 되므로 남기기만 하고 넘어간다.
-      const me = await prisma.user.findUnique({
-        where: { id: ctx.session.user.id },
-        select: { name: true },
+      // 질문 답변 알림과 데모 봇 반응은 응답 반환 뒤 백그라운드(after)로 처리한다.
+      await runAfterResponse(async () => {
+        const me = await prisma.user.findUnique({
+          where: { id: ctx.session.user.id },
+          select: { name: true },
+        });
+        await Promise.all([
+          sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => {
+            const name = me?.name?.trim() || t("push.partnerFallback");
+            // 한국어 문구는 조사가 붙은 {nameSubj}, 다른 언어는 {name}을 쓴다.
+            return {
+              title: "Hamkke",
+              body: t("push.questionAnswered", {
+                name,
+                nameSubj: josa(name, "이/가"),
+              }),
+            };
+          }).catch(reportError("push.questionAnswered")),
+          replyAsDemoBotToQuestion({
+            spaceId: ctx.space.id,
+            senderId: ctx.session.user.id,
+            locale: ctx.locale,
+          }).catch(reportError("demo.question")),
+        ]);
       });
-      await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => {
-        const name = me?.name?.trim() || t("push.partnerFallback");
-        // 한국어 문구는 조사가 붙은 {nameSubj}, 다른 언어는 {name}을 쓴다.
-        return {
-          title: "Hamkke",
-          body: t("push.questionAnswered", {
-            name,
-            nameSubj: josa(name, "이/가"),
-          }),
-        };
-      }).catch(reportError("push.questionAnswered"));
-
-      await replyAsDemoBotToQuestion({
-        spaceId: ctx.space.id,
-        senderId: ctx.session.user.id,
-        locale: ctx.locale,
-      }).catch(reportError("demo.question"));
 
       return answer;
     }),

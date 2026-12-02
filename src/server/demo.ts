@@ -5,12 +5,14 @@ import type { Locale } from "@/i18n/config";
 import { translator } from "@/i18n/server";
 import { questionForDateKey, utcDateKey } from "@/lib/daily-question";
 import { prisma } from "@/lib/prisma";
-import { reportError } from "@/lib/report-error";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { generateInviteCode } from "@/server/pairing/invite-code";
 
 export const DEMO_EMAIL_DOMAIN = "demo.hamkke.local";
 export const DEMO_TTL_MS = 24 * 60 * 60 * 1000;
+// Auth.js 기본 session.maxAge(30일)와 맞춰 첫 auth()에서 불필요한 updateSession 쓰기를 막는다.
+// 실제 24시간 만료 정리는 Space.createdAt 기준 cleanupExpiredDemos와 쿠키 expires가 맡는다.
+const AUTH_SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -342,12 +344,11 @@ export async function deleteDemoAccount(userId: string): Promise<void> {
  * 생성 직후 반환된 sessionToken을 쿠키에 실으면 로그인·페어링 없이 /home에 진입한다.
  */
 export async function createDemoSession(locale: Locale, now = new Date()) {
-  await cleanupExpiredDemos(now).catch(reportError("demo.cleanup"));
-
   const seed = DEMO_SEEDS[locale];
   const suffix = randomBytes(6).toString("hex");
   const sessionToken = randomBytes(32).toString("hex");
   const expires = new Date(now.getTime() + DEMO_TTL_MS);
+  const dbSessionExpires = new Date(now.getTime() + AUTH_SESSION_MAX_AGE_MS);
   const todayKey = utcDateKey(now);
   const todayQuestion = questionForDateKey(todayKey);
 
@@ -367,41 +368,89 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
   const calendarEnd = new Date(calendarStart.getTime() + 2 * HOUR_MS);
   const pastMeetupDate = new Date(now.getTime() - 90 * DAY_MS);
 
+  const visitorEmail = `demo-${suffix}@${DEMO_EMAIL_DOMAIN}`;
+  const partnerEmail = `bot-${suffix}@${DEMO_EMAIL_DOMAIN}`;
+
   const result = await prisma.$transaction(async (tx) => {
     const space = await tx.space.create({
       data: {
         status: "active",
         inviteCode: generateInviteCode(),
         inviteCodeExpiresAt: expires,
+        members: {
+          create: [
+            {
+              email: visitorEmail,
+              name: seed.visitorName,
+              locale,
+              deviceLocale: locale,
+              timezone: seed.visitorTz,
+              locationSharingEnabled: true,
+              locationConsentAt: now,
+              sessions: {
+                create: {
+                  sessionToken,
+                  expires: dbSessionExpires,
+                },
+              },
+              locationPings: {
+                create: {
+                  lat: seed.visitorCoords.lat,
+                  lng: seed.visitorCoords.lng,
+                  accuracy: 50,
+                  capturedAt: new Date(now.getTime() - 10 * 60 * 1000),
+                },
+              },
+            },
+            {
+              email: partnerEmail,
+              name: seed.partnerName,
+              locale,
+              deviceLocale: locale,
+              timezone: seed.partnerTz,
+              locationSharingEnabled: true,
+              locationConsentAt: now,
+              locationPings: {
+                create: {
+                  lat: seed.partnerCoords.lat,
+                  lng: seed.partnerCoords.lng,
+                  accuracy: 50,
+                  capturedAt: new Date(now.getTime() - 15 * 60 * 1000),
+                },
+              },
+            },
+          ],
+        },
+        countdowns: {
+          create: {
+            title: seed.countdownTitle,
+            targetDate: meetupDate,
+          },
+        },
+        anniversaries: {
+          create: {
+            title: seed.anniversaryTitle,
+            date: anniversaryDate,
+            recurring: true,
+          },
+        },
+        meetupPins: {
+          create: {
+            label: seed.meetupPin.label,
+            lat: seed.meetupPin.lat,
+            lng: seed.meetupPin.lng,
+            date: pastMeetupDate,
+          },
+        },
+      },
+      select: {
+        id: true,
+        members: { select: { id: true, email: true } },
       },
     });
 
-    const [visitor, partner] = await Promise.all([
-      tx.user.create({
-        data: {
-          email: `demo-${suffix}@${DEMO_EMAIL_DOMAIN}`,
-          name: seed.visitorName,
-          locale,
-          deviceLocale: locale,
-          timezone: seed.visitorTz,
-          locationSharingEnabled: true,
-          locationConsentAt: now,
-          spaceId: space.id,
-        },
-      }),
-      tx.user.create({
-        data: {
-          email: `bot-${suffix}@${DEMO_EMAIL_DOMAIN}`,
-          name: seed.partnerName,
-          locale,
-          deviceLocale: locale,
-          timezone: seed.partnerTz,
-          locationSharingEnabled: true,
-          locationConsentAt: now,
-          spaceId: space.id,
-        },
-      }),
-    ]);
+    const visitor = space.members.find((m) => m.email === visitorEmail)!;
+    const partner = space.members.find((m) => m.email === partnerEmail)!;
 
     const flight = await tx.flight.create({
       data: {
@@ -419,24 +468,6 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
     });
 
     await Promise.all([
-      tx.locationPing.createMany({
-        data: [
-          {
-            userId: visitor.id,
-            lat: seed.visitorCoords.lat,
-            lng: seed.visitorCoords.lng,
-            accuracy: 50,
-            capturedAt: new Date(now.getTime() - 10 * 60 * 1000),
-          },
-          {
-            userId: partner.id,
-            lat: seed.partnerCoords.lat,
-            lng: seed.partnerCoords.lng,
-            accuracy: 50,
-            capturedAt: new Date(now.getTime() - 15 * 60 * 1000),
-          },
-        ],
-      }),
       tx.message.createMany({
         data: seed.messages.map((m) => {
           const createdAt = new Date(now.getTime() - m.hoursAgo * HOUR_MS);
@@ -467,21 +498,6 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
           createdAt: new Date(now.getTime() - 35 * 60 * 1000),
         },
       }),
-      tx.countdown.create({
-        data: {
-          spaceId: space.id,
-          title: seed.countdownTitle,
-          targetDate: meetupDate,
-        },
-      }),
-      tx.anniversary.create({
-        data: {
-          spaceId: space.id,
-          title: seed.anniversaryTitle,
-          date: anniversaryDate,
-          recurring: true,
-        },
-      }),
       tx.calendarEvent.create({
         data: {
           spaceId: space.id,
@@ -510,22 +526,6 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
             createdAt: new Date(now.getTime() - HOUR_MS),
           },
         ],
-      }),
-      tx.meetupPin.create({
-        data: {
-          spaceId: space.id,
-          label: seed.meetupPin.label,
-          lat: seed.meetupPin.lat,
-          lng: seed.meetupPin.lng,
-          date: pastMeetupDate,
-        },
-      }),
-      tx.session.create({
-        data: {
-          sessionToken,
-          userId: visitor.id,
-          expires,
-        },
       }),
     ]);
 

@@ -30,15 +30,21 @@ export async function fetchWeather(
   lng: number,
   { timeoutMs = WEATHER_TIMEOUT_MS, retries = 1 }: { timeoutMs?: number; retries?: number } = {},
 ): Promise<Weather> {
+  // 소수점 둘째 자리(~1km)로 반올림해 같은 지역 재요청의 Next.js fetch 캐시 히트율을 높인다.
+  const roundedLat = Math.round(lat * 100) / 100;
+  const roundedLng = Math.round(lng * 100) / 100;
   const url = new URL("https://api.open-meteo.com/v1/forecast");
-  url.searchParams.set("latitude", String(lat));
-  url.searchParams.set("longitude", String(lng));
+  url.searchParams.set("latitude", String(roundedLat));
+  url.searchParams.set("longitude", String(roundedLng));
   url.searchParams.set("current", "temperature_2m,weather_code");
   url.searchParams.set("timezone", "auto");
 
   const data = await pRetry(
     async () => {
-      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+        next: { revalidate: 600 },
+      });
       if (!res.ok) {
         const err = new Error(`날씨 조회 실패: ${res.status}`);
         if (res.status !== 429 && res.status < 500) throw new AbortError(err);

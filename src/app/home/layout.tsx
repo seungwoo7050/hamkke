@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation";
-import { auth } from "@/auth";
+import { getSession } from "@/auth";
 import { isDemoEmail } from "@/server/demo";
-import { getCurrentPairingStatus } from "@/server/pairing/current-status";
 import { isPrivateRealtimeEnabled } from "@/server/realtime-token";
 import { createTRPCContext } from "@/server/trpc/context";
 import { createCallerFactory } from "@/server/trpc/init";
@@ -27,17 +26,17 @@ function renderedAt() {
 // 앱이 열려 있는 동안 계속 살아 있어야 하는 것(푸시 등록, 타임존 동기화,
 // 터치 수신, 위치 감시)을 여기서 한 번만 건다 - 탭을 옮길 때마다 끊기면 안 된다.
 export default async function HomeLayout({ children }: LayoutProps<"/home">) {
-  const session = await auth();
+  const session = await getSession();
   if (!session?.user) {
     redirect("/login");
   }
 
-  const status = await getCurrentPairingStatus();
+  const caller = createCaller(await createTRPCContext());
+  const status = await caller.pairing.getStatus();
   if (status.status !== "active") {
     redirect("/onboarding");
   }
 
-  const caller = createCaller(await createTRPCContext());
   const [summary, partnerStatus] = await Promise.all([
     caller.home.summary(),
     caller.location.partnerStatus(),

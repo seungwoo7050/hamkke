@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { runAfterResponse } from "@/server/after-response";
 import { replyAsDemoBotToTouch } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { reportError } from "@/lib/report-error";
@@ -14,17 +15,20 @@ export const touchRouter = router({
 
     await broadcastToSpace(ctx.space.id, "touch", touch);
 
-    // 상대가 탭을 닫아뒀거나 백그라운드에 있어도 받을 수 있도록 푸시도 시도한다.
-    // 푸시 발송 실패가 터치 자체의 성공을 막으면 안 되므로 남기기만 하고 넘어간다.
-    await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
-      title: "Hamkke",
-      body: t("push.touch"),
-    })).catch(reportError("push.touch"));
-
-    await replyAsDemoBotToTouch({
-      spaceId: ctx.space.id,
-      senderId: ctx.session.user.id,
-    }).catch(reportError("demo.touch"));
+    // 상대가 탭을 닫아뒀거나 백그라운드에 있어도 받을 수 있도록 푸시와 데모 봇 맞터치를
+    // 응답 반환 뒤 백그라운드(after)로 처리해 버튼 체감 응답을 즉각적으로 유지한다.
+    await runAfterResponse(() =>
+      Promise.all([
+        sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
+          title: "Hamkke",
+          body: t("push.touch"),
+        })).catch(reportError("push.touch")),
+        replyAsDemoBotToTouch({
+          spaceId: ctx.space.id,
+          senderId: ctx.session.user.id,
+        }).catch(reportError("demo.touch")),
+      ]),
+    );
 
     return touch;
   }),
