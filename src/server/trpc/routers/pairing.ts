@@ -74,17 +74,69 @@ export const pairingRouter = router({
     return { inviteCode: space.inviteCode, inviteCodeExpiresAt: space.inviteCodeExpiresAt };
   }),
 
+  cancelInviteCode: protectedProcedure.mutation(async ({ ctx }) => {
+    const userId = ctx.session.user.id;
+    const existingSpaceId = ctx.session.user.spaceId;
+    if (!existingSpaceId) {
+      return { canceled: false };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.space.findUnique({
+        where: { id: existingSpaceId },
+        select: { id: true, status: true, _count: { select: { members: true } } },
+      });
+      if (!existing) {
+        await tx.user.update({ where: { id: userId }, data: { spaceId: null } });
+        return;
+      }
+      if (existing.status !== "pending" || existing._count.members > 1) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: translator(ctx.locale)("errors.alreadyPaired"),
+        });
+      }
+      await tx.user.update({ where: { id: userId }, data: { spaceId: null } });
+      await tx.space.delete({ where: { id: existing.id } });
+    });
+
+    return { canceled: true };
+  }),
+
   redeemInviteCode: protectedProcedure
     .input(z.object({ code: z.string().length(6) }))
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
+      const normalizedCode = input.code.toUpperCase();
+      const existingSpaceId = ctx.session.user.spaceId;
 
-      // 이미 Space가 있는 사용자(코드 생성자 본인 포함)는 재입력 불가
-      if (ctx.session.user.spaceId) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: translator(ctx.locale)("errors.alreadyInSpace"),
+      // 이미 활성 Space에 속해 있거나, 본인이 만든 코드를 스스로 입력하는 경우는 차단한다.
+      // 반대로 양쪽 모두 코드를 만들어 버린(pending 단독) 상태라면 상대 코드를 입력할 때
+      // 내 빈 대기 공간을 자동 정리하고 합류할 수 있게 열어 둔다.
+      let pendingOwnSpaceId: string | null = null;
+      if (existingSpaceId) {
+        const existing = await prisma.space.findUnique({
+          where: { id: existingSpaceId },
+          select: {
+            id: true,
+            status: true,
+            inviteCode: true,
+            _count: { select: { members: true } },
+          },
         });
+        if (existing) {
+          if (
+            existing.status !== "pending" ||
+            existing._count.members > 1 ||
+            existing.inviteCode === normalizedCode
+          ) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: translator(ctx.locale)("errors.alreadyInSpace"),
+            });
+          }
+          pendingOwnSpaceId = existing.id;
+        }
       }
 
       // 코드를 찾아보기 전에 먼저 막고, 이 입력을 실패 후보로 기록해 둔다(ARCHITECTURE.md §7).
@@ -99,7 +151,7 @@ export const pairingRouter = router({
       let spaceId: string;
       try {
         const space = await prisma.space.findUnique({
-          where: { inviteCode: input.code.toUpperCase() },
+          where: { inviteCode: normalizedCode },
         });
         if (!space) {
           throw fail("NOT_FOUND", translator(ctx.locale)("errors.inviteInvalid"));
@@ -112,6 +164,20 @@ export const pairingRouter = router({
         }
 
         spaceId = await prisma.$transaction(async (tx) => {
+          // 내 대기 공간에 방금 상대가 들어와 active가 됐다면 이중 연결을 막는다.
+          if (pendingOwnSpaceId) {
+            const mine = await tx.space.findUnique({
+              where: { id: pendingOwnSpaceId },
+              select: { status: true, _count: { select: { members: true } } },
+            });
+            if (mine && (mine.status !== "pending" || mine._count.members > 1)) {
+              throw new TRPCError({
+                code: "CONFLICT",
+                message: translator(ctx.locale)("errors.alreadyPaired"),
+              });
+            }
+          }
+
           // status가 여전히 pending일 때만 active로 전환 - 동시 입력 레이스 방지
           const { count } = await tx.space.updateMany({
             where: { id: space.id, status: "pending" },
@@ -124,6 +190,9 @@ export const pairingRouter = router({
             });
           }
           await tx.user.update({ where: { id: userId }, data: { spaceId: space.id } });
+          if (pendingOwnSpaceId) {
+            await tx.space.delete({ where: { id: pendingOwnSpaceId } });
+          }
           return space.id;
         });
       } finally {

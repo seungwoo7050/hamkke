@@ -52,6 +52,11 @@
     "creating": "생성 중...",
     "createCode": "초대코드 만들기",
     "enterCode": "받은 코드 입력하기",
+    "enterPartnerCode": "상대에게 받은 코드가 있어요",
+    "copyCode": "코드 복사",
+    "copied": "초대코드를 복사했어요",
+    "cancelCode": "코드 취소하기",
+    "canceling": "취소 중...",
     "connected": "이어졌어요."
   },
   "nav": {
@@ -124,7 +129,10 @@
     "partnerFlying": "보낸 마음은 착륙하면 받아볼 거예요",
     "lastReceived": "{when} {nameSubj} 생각해줬어요",
     "empty": "생각날 때 눌러보세요. {name}에게 바로 닿아요",
-    "received": "{nameSubj} 생각하고 있어요"
+    "received": "{nameSubj} 생각하고 있어요",
+    "todaySent": "오늘 {count}번 전했어요",
+    "todayReceived": "오늘 {name}에게서 {count}번 받았어요",
+    "todayBoth": "오늘 {sent}번 전하고 · {name}에게서 {received}번 받았어요"
   },
   "cards": {
     "anniversaryTitle": "오늘은 {title}",

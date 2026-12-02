@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { Check, Copy } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { toast } from "sonner";
 import type { inferRouterOutputs } from "@trpc/server";
 import { LoadingMotif } from "@/components/brand/loading-motif";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ export function PairingPanel({ initialStatus }: { initialStatus: PairingStatus }
   const [code, setCode] = useState("");
   const [redeemError, setRedeemError] = useState<string | null>(null);
   const [redeemed, setRedeemed] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const statusQuery = useQuery({
     ...trpc.pairing.getStatus.queryOptions(),
@@ -41,6 +44,19 @@ export function PairingPanel({ initialStatus }: { initialStatus: PairingStatus }
   const createInviteCode = useMutation(
     trpc.pairing.createInviteCode.mutationOptions({
       onSuccess: () => statusQuery.refetch(),
+    }),
+  );
+
+  const cancelInviteCode = useMutation(
+    trpc.pairing.cancelInviteCode.mutationOptions({
+      onSuccess: () => {
+        setMode("choose");
+        void statusQuery.refetch();
+      },
+      onError: (error) => {
+        toast.error(error.message);
+        void statusQuery.refetch();
+      },
     }),
   );
 
@@ -66,25 +82,17 @@ export function PairingPanel({ initialStatus }: { initialStatus: PairingStatus }
     return () => clearTimeout(timer);
   }, [connected, router]);
 
+  useEffect(() => {
+    if (!copied) return;
+    const id = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(id);
+  }, [copied]);
+
   if (connected) {
     return <ConnectedMoment />;
   }
 
-  if (status.status === "pending") {
-    return (
-      <div className="flex flex-col gap-6">
-        <div className="flex flex-col gap-4">
-          <p className="text-muted-foreground">{t("shareCode")}</p>
-          <p className="text-foreground text-4xl font-semibold tracking-widest">
-            {status.inviteCode}
-          </p>
-          <p className="text-muted-foreground text-sm">{t("codeExpiry")}</p>
-        </div>
-        <LoadingMotif label={t("waiting")} />
-      </div>
-    );
-  }
-
+  // 양쪽 모두 코드를 만들어 버린 경우에도 대기 화면에서 바로 상대 코드 입력으로 넘어올 수 있다.
   if (mode === "redeem") {
     return (
       <form
@@ -110,6 +118,60 @@ export function PairingPanel({ initialStatus }: { initialStatus: PairingStatus }
           {tc("back")}
         </Button>
       </form>
+    );
+  }
+
+  if (status.status === "pending") {
+    return (
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-4">
+          <p className="text-muted-foreground">{t("shareCode")}</p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-foreground text-4xl font-semibold tracking-widest">
+              {status.inviteCode}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(status.inviteCode);
+                  setCopied(true);
+                  toast.success(t("copied"));
+                } catch {
+                  // 클립보드 권한이 없는 환경에서는 조용히 무시한다.
+                }
+              }}
+            >
+              {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {t("copyCode")}
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-sm">{t("codeExpiry")}</p>
+        </div>
+        <LoadingMotif label={t("waiting")} />
+        <div className="border-border flex flex-col gap-2 border-t pt-4">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setRedeemError(null);
+              setMode("redeem");
+            }}
+          >
+            {t("enterPartnerCode")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={cancelInviteCode.isPending}
+            onClick={() => cancelInviteCode.mutate()}
+          >
+            {cancelInviteCode.isPending ? t("canceling") : t("cancelCode")}
+          </Button>
+        </div>
+      </div>
     );
   }
 

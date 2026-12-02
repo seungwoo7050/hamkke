@@ -1,3 +1,4 @@
+import { fromZonedLocal, todayIn } from "@/lib/datetime";
 import { distanceKm } from "@/lib/geo";
 import { prisma } from "@/lib/prisma";
 import { validTimeZoneOrNull } from "@/lib/timezone";
@@ -55,10 +56,25 @@ export const homeRouter = router({
       }),
     ]);
 
-    const [myPing, partnerPing] = await Promise.all([
+    const myTz = validTimeZoneOrNull(me.timezone);
+    const now = new Date();
+    const tzForToday = myTz ?? "UTC";
+    const todayYmd = todayIn(tzForToday, now);
+    const startOfToday = fromZonedLocal(
+      `${todayYmd.y}-${String(todayYmd.m).padStart(2, "0")}-${String(todayYmd.d).padStart(2, "0")}T00:00`,
+      tzForToday,
+    );
+
+    const [myPing, partnerPing, todayTouches] = await Promise.all([
       latestPing(me.id, me.locationSharingEnabled),
       partner ? latestPing(partner.id, partner.locationSharingEnabled) : null,
+      prisma.touch.findMany({
+        where: { spaceId: ctx.space.id, createdAt: { gte: startOfToday } },
+        select: { senderId: true },
+      }),
     ]);
+    const todaySent = todayTouches.filter((t) => t.senderId === myId).length;
+    const todayReceived = todayTouches.length - todaySent;
     const [myWeather, partnerWeather] = await Promise.all([
       weatherAt(myPing),
       weatherAt(partnerPing),
@@ -71,12 +87,13 @@ export const homeRouter = router({
     }
 
     return {
-      me: { ...me, timezone: validTimeZoneOrNull(me.timezone), weather: myWeather },
+      me: { ...me, timezone: myTz, weather: myWeather },
       partner: partner
         ? { ...partner, timezone: validTimeZoneOrNull(partner.timezone), weather: partnerWeather }
         : null,
       distanceKm: distance,
       lastTouchReceivedAt: lastTouch?.createdAt ?? null,
+      touchToday: { sent: todaySent, received: todayReceived },
       unreadCount,
       flights: flights
         .map((f) => serializeFlight(f, ctx.locale))

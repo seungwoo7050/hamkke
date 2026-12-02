@@ -115,6 +115,50 @@ describe("pairing 플로우 (통합)", () => {
     expect(second.inviteCode).toBe(first.inviteCode);
   });
 
+  it("양쪽 모두 초대코드를 생성한 뒤 한쪽이 상대 코드를 입력하면 내 빈 대기 공간을 정리하고 연결된다", async () => {
+    const codeA = await (await callerFor(userAId)).pairing.createInviteCode();
+    await (await callerFor(userBId)).pairing.createInviteCode();
+
+    const userBBefore = await prisma.user.findUniqueOrThrow({ where: { id: userBId } });
+    const oldSpaceBId = userBBefore.spaceId!;
+
+    const redeemed = await (
+      await callerFor(userBId)
+    ).pairing.redeemInviteCode({ code: codeA.inviteCode });
+
+    const [statusA, statusB, oldSpaceB] = await Promise.all([
+      (await callerFor(userAId)).pairing.getStatus(),
+      (await callerFor(userBId)).pairing.getStatus(),
+      prisma.space.findUnique({ where: { id: oldSpaceBId } }),
+    ]);
+
+    expect(statusA).toEqual({ status: "active", spaceId: redeemed.spaceId });
+    expect(statusB).toEqual({ status: "active", spaceId: redeemed.spaceId });
+    expect(oldSpaceB).toBeNull();
+  });
+
+  it("대기 중 cancelInviteCode를 호출하면 빈 대기 공간이 정리되고 none 상태로 돌아간다", async () => {
+    await (await callerFor(userAId)).pairing.createInviteCode();
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: userAId } });
+    expect(before.spaceId).not.toBeNull();
+
+    const result = await (await callerFor(userAId)).pairing.cancelInviteCode();
+    expect(result).toEqual({ canceled: true });
+
+    const status = await (await callerFor(userAId)).pairing.getStatus();
+    expect(status).toEqual({ status: "none" });
+    expect(await prisma.space.findUnique({ where: { id: before.spaceId! } })).toBeNull();
+  });
+
+  it("이미 연결된(active) 상태에서는 cancelInviteCode가 거절된다", async () => {
+    const created = await (await callerFor(userAId)).pairing.createInviteCode();
+    await (await callerFor(userBId)).pairing.redeemInviteCode({ code: created.inviteCode });
+
+    await expect((await callerFor(userAId)).pairing.cancelInviteCode()).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+  });
+
   describe("입력 횟수 제한 (ARCHITECTURE.md §7)", () => {
     // 기록은 사용자와 cascade로 묶이지 않으니 테스트가 남긴 초대코드 기록을 지운다
     // (고정 IP가 반복 실행으로 쌓여 한도에 걸리지 않게).

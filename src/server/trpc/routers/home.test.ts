@@ -92,6 +92,7 @@ describe("home 라우터 (통합)", () => {
     expect(summary.me.timezone).toBe("Asia/Seoul");
     expect(summary.partner?.timezone).toBe("Europe/London");
     expect(summary.unreadCount).toBe(1);
+    expect(summary.touchToday).toEqual({ sent: 1, received: 1 });
     const partnerTouch = await prisma.touch.findFirstOrThrow({ where: { senderId: userBId } });
     expect(summary.lastTouchReceivedAt).toEqual(partnerTouch.createdAt);
   });

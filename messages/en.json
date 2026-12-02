@@ -52,6 +52,11 @@
     "creating": "Creating…",
     "createCode": "Create an invite code",
     "enterCode": "I have a code",
+    "enterPartnerCode": "I have my person's code",
+    "copyCode": "Copy code",
+    "copied": "Invite code copied",
+    "cancelCode": "Cancel code",
+    "canceling": "Canceling…",
     "connected": "You're connected."
   },
   "nav": {
@@ -124,7 +129,10 @@
     "partnerFlying": "They'll feel it when they land",
     "lastReceived": "{name} thought of you {when}",
     "empty": "Tap whenever they cross your mind. {name} will feel it right away.",
-    "received": "{name} is thinking of you"
+    "received": "{name} is thinking of you",
+    "todaySent": "Sent {count, plural, one {# time} other {# times}} today",
+    "todayReceived": "Received {count, plural, one {# time} other {# times}} from {name} today",
+    "todayBoth": "Sent {sent} · received {received} from {name} today"
   },
   "cards": {
     "anniversaryTitle": "It's {title} today",
