@@ -12,7 +12,7 @@ import { cn } from "cn";
 type Art = { day: string; night?: string; width: number; height: number };
 
 const SCENES = {
-  together: { day: "together", width: 676, height: 316 },
+  together: { day: "together", width: 1376, height: 768 },
   apart: { day: "apart", width: 522, height: 377 },
   meet: { day: "meet", width: 363, height: 299 },
   globe: { day: "globe", width: 152, height: 93 },

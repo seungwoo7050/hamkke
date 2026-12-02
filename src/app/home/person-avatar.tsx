@@ -25,7 +25,10 @@ export function PersonAvatar({
         width={size}
         height={size}
         unoptimized
-        className={cn("shrink-0 rounded-full object-cover", SIZES[size])}
+        className={cn(
+          "bg-muted ring-border/70 shrink-0 rounded-full object-cover ring-1 dark:ring-white/15",
+          SIZES[size],
+        )}
       />
     );
   }

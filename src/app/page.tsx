@@ -17,8 +17,13 @@ export default async function Home() {
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-8 px-6 py-16">
-      <div className="w-full max-w-md overflow-hidden rounded-3xl">
-        <SceneIllustration scene="together" sizes="(min-width: 30rem) 28rem, 100vw" priority />
+      <div className="relative w-full max-w-md overflow-hidden rounded-3xl shadow-(--shadow-soft) after:pointer-events-none after:absolute after:inset-0 after:rounded-3xl after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12">
+        <SceneIllustration
+          scene="together"
+          sizes="(min-width: 30rem) 28rem, 100vw"
+          priority
+          className="dark:brightness-95"
+        />
       </div>
       <div className="flex flex-col gap-3">
         <p className="font-handwritten text-dusk-ink relative w-fit pb-2.5 text-lg">

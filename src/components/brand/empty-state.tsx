@@ -4,9 +4,19 @@ import { SceneIllustration } from "@/components/brand/scene-illustration";
 // 빈 상태마다 놓을 그림 - 같은 한 벌(DESIGN.md §8)에서 그 자리의 말과 맞는 것만.
 const ART = {
   // 휴대폰 너머로 실이 이어진 두 사람 - 아직 나눈 이야기가 없는 대화
-  chat: { scene: "apart", width: "w-40", sizes: "10rem" },
+  chat: {
+    scene: "apart",
+    width: "w-40",
+    sizes: "10rem",
+    frame: "rounded-2xl bg-muted/50 px-5 py-4 ring-1 ring-border/50",
+  },
   // 실로 이어진 지구 - 위치를 나누면 서로를 찾을 수 있다
-  location: { scene: "globe", width: "w-24", sizes: "6rem" },
+  location: {
+    scene: "globe",
+    width: "w-24",
+    sizes: "6rem",
+    frame: "rounded-full bg-muted/50 p-3.5 ring-1 ring-border/50",
+  },
 } as const;
 
 /**
@@ -23,10 +33,12 @@ export function EmptyState({
   caption: string;
   className?: string;
 }) {
-  const { scene, width, sizes } = ART[art];
+  const { scene, width, sizes, frame } = ART[art];
   return (
     <div className={cn("flex flex-col items-center justify-center gap-3", className)}>
-      <SceneIllustration scene={scene} sizes={sizes} className={width} />
+      <div className={cn("flex items-center justify-center", frame)}>
+        <SceneIllustration scene={scene} sizes={sizes} className={width} />
+      </div>
       <p className="text-muted-foreground font-handwritten text-lg">{caption}</p>
     </div>
   );

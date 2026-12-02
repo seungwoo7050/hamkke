@@ -21,10 +21,16 @@ export function ConnectedMoment() {
       role="status"
       className="bg-background fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 px-6 py-16"
     >
-      <div className="relative w-full max-w-md overflow-hidden rounded-3xl">
+      <div className="bg-sky-day/55 ring-border/70 dark:bg-muted/60 relative w-full max-w-md overflow-hidden rounded-3xl p-4 ring-1">
         <SceneIllustration scene="apart" sizes="(min-width: 30rem) 28rem, 100vw" />
         <div className="connected-scene bg-background absolute inset-0 flex items-center">
-          <SceneIllustration scene="together" sizes="(min-width: 30rem) 28rem, 100vw" />
+          <div className="relative w-full overflow-hidden rounded-3xl shadow-(--shadow-soft) after:pointer-events-none after:absolute after:inset-0 after:rounded-3xl after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12">
+            <SceneIllustration
+              scene="together"
+              sizes="(min-width: 30rem) 28rem, 100vw"
+              className="dark:brightness-95"
+            />
+          </div>
         </div>
       </div>
       <svg viewBox="0 0 200 40" aria-hidden="true" className="w-full max-w-md">

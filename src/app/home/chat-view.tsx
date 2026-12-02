@@ -470,24 +470,38 @@ export function ChatView({
                   className={cn("flex max-w-[85%] items-end gap-1.5", isMine && "flex-row-reverse")}
                 >
                   {message.type === "image" ? (
-                    <Image
-                      src={message.content}
-                      alt={t("photoAlt")}
-                      width={240}
-                      height={240}
-                      unoptimized
-                      className={cn("h-60 w-60 rounded-lg object-cover", corners)}
-                    />
+                    <div
+                      className={cn(
+                        "bg-muted relative h-60 w-60 overflow-hidden rounded-lg after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
+                        corners,
+                      )}
+                    >
+                      <Image
+                        src={message.content}
+                        alt={t("photoAlt")}
+                        width={240}
+                        height={240}
+                        unoptimized
+                        className="size-full object-cover"
+                      />
+                    </div>
                   ) : message.type === "video" ? (
                     // 첫 프레임만 받아 두고(preload=metadata) 누르면 말풍선 안에서 재생한다.
-                    <video
-                      src={message.content}
-                      aria-label={t("videoLabel")}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className={cn("h-60 w-60 rounded-lg bg-zinc-900 object-cover", corners)}
-                    />
+                    <div
+                      className={cn(
+                        "relative h-60 w-60 overflow-hidden rounded-lg bg-zinc-900 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
+                        corners,
+                      )}
+                    >
+                      <video
+                        src={message.content}
+                        aria-label={t("videoLabel")}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="size-full object-cover"
+                      />
+                    </div>
                   ) : message.type === "voice" ? (
                     <VoiceMessage src={message.content} mine={isMine} className={corners} />
                   ) : (

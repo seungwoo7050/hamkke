@@ -113,7 +113,7 @@ function MomentTile({
     // 2:1 줄의 두 칸은 폭이 달라도 높이가 같아야 한 줄로 읽힌다 - 줄 칸은 높이를
     // 고정하고 사진을 그 안에 채운다(폭 비율로 높이를 정하면 좁은 칸이 짧아짐).
     <figure
-      className={`group relative overflow-hidden rounded-lg ${large ? "aspect-4/3" : "h-40"}`}
+      className={`group bg-muted relative overflow-hidden rounded-lg after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/10 ${large ? "aspect-4/3" : "h-40"}`}
     >
       {moment.mediaKind === "video" ? (
         // 첫 프레임만 받아 칸을 채우고(preload=metadata), 누르면 기본 컨트롤로 재생한다.

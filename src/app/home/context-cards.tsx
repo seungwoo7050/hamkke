@@ -47,7 +47,11 @@ function CardBody({ icon, title, sub }: { icon: React.ReactNode; title: string; 
 
 // 스팟 그림(DESIGN.md §8) - 40px 칸 안에 비율을 지켜 넣는다.
 function SpotArt({ scene }: { scene: Scene }) {
-  return <SceneIllustration scene={scene} sizes="40px" className="size-10 object-contain" />;
+  return (
+    <span className="bg-background/70 ring-border/50 flex size-10 items-center justify-center rounded-lg p-1 ring-1">
+      <SceneIllustration scene={scene} sizes="32px" className="size-8 object-contain" />
+    </span>
+  );
 }
 
 function Card({ href, ...body }: { href: string } & React.ComponentProps<typeof CardBody>) {

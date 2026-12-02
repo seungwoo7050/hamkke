@@ -220,7 +220,7 @@ function MeetingSoonScene({ km, approaching }: { km: number; approaching: boolea
       <LocationSheet>
         <button
           type="button"
-          className="bg-sky-dusk relative flex min-h-56 w-full flex-col items-start justify-end gap-1 overflow-hidden rounded-xl px-5 pt-5 pb-6 text-left"
+          className="bg-sky-dusk relative flex min-h-56 w-full flex-col items-start justify-end gap-1 overflow-hidden rounded-xl px-5 pt-5 pb-6 text-left ring-1 ring-black/6 ring-inset dark:ring-white/10"
         >
           {/* 곧 나란히 앉을 두 사람 - 그림에 노을 하늘이 따로 있어서 왼쪽과 위를 넓게
               녹여 카드 배경 속으로 스며들게 한다(액자처럼 떠 보이지 않게). */}
@@ -229,10 +229,17 @@ function MeetingSoonScene({ km, approaching }: { km: number; approaching: boolea
             style={{
               maskImage:
                 "linear-gradient(to right, transparent, #000 45%), linear-gradient(to bottom, transparent, #000 40%)",
+              WebkitMaskImage:
+                "linear-gradient(to right, transparent, #000 45%), linear-gradient(to bottom, transparent, #000 40%)",
               maskComposite: "intersect",
+              WebkitMaskComposite: "source-in",
             }}
           >
-            <SceneIllustration scene="meet" sizes="10rem" />
+            <SceneIllustration
+              scene="meet"
+              sizes="10rem"
+              className="dark:brightness-90 dark:saturate-90"
+            />
           </div>
           <span className="text-dusk-ink relative text-sm font-medium">
             {approaching ? t("approaching") : t("near")}
