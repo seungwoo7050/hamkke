@@ -12,7 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://hamkke-sooty.vercel.app"><strong>라이브 데모: https://hamkke-sooty.vercel.app</strong></a>
+  <a href="https://hamkke-sooty.vercel.app"><strong>라이브 데모: https://hamkke-sooty.vercel.app</strong></a><br/>
+  <a href="https://hamkke-sooty.vercel.app/demo">Google 로그인 없이 가상 파트너와 체험하기 (/demo)</a>
 </p>
 
 <p align="center"><img src="assets/screenshots/screens-light.png" alt="첫 화면, 우리, 대화, 기억 탭" width="860"></p>
@@ -127,25 +128,25 @@ flowchart TB
   T & API --> EXT
 ```
 
-| 영역       | 쓰는 것                                                              |
-| ---------- | -------------------------------------------------------------------- |
-| 프레임워크 | Next.js 16(App Router), React 19, TypeScript                         |
-| API        | tRPC v11 + TanStack Query, Zod                                       |
-| DB         | Postgres(Supabase) + Prisma 7, 모델 22개, 마이그레이션 32개          |
-| 인증       | Auth.js(Google, 이메일 매직링크)                                     |
-| 실시간     | Supabase Realtime(Broadcast + Presence, private 채널)                |
-| 미디어     | Cloudflare R2(사진 10MB, 영상 100MB, 음성 5MB)                       |
-| 푸시       | Firebase Cloud Messaging(웹, Android)                                |
-| 결제       | Stripe, Google Play 한국 대체 결제(Play Billing Library 9.1)         |
-| UI         | Tailwind CSS v4, shadcn/ui(Radix), Vaul, Sonner, Motion              |
-| 지도, 날씨 | react-leaflet + OpenStreetMap, Open-Meteo                            |
-| 언어       | next-intl(`messages/ko.json`, `en.json`)                             |
-| 모바일     | Capacitor(Android), 홈 화면 위젯은 Jetpack Glance                    |
-| 품질       | Vitest(단위, 통합, 실제 DB), Playwright(e2e), GitHub Actions, Sentry |
+| 영역       | 쓰는 것                                                                 |
+| ---------- | ----------------------------------------------------------------------- |
+| 프레임워크 | Next.js 16(App Router), React 19, TypeScript                            |
+| API        | tRPC v11 + TanStack Query, Zod                                          |
+| DB         | Postgres(Supabase) + Prisma 7, 모델 22개, 마이그레이션 32개             |
+| 인증       | Auth.js(Google, 이메일 매직링크, `DEMO_MODE=true` 시 `/demo` 임시 세션) |
+| 실시간     | Supabase Realtime(Broadcast + Presence, private 채널)                   |
+| 미디어     | Cloudflare R2(사진 10MB, 영상 100MB, 음성 5MB)                          |
+| 푸시       | Firebase Cloud Messaging(웹, Android)                                   |
+| 결제       | Stripe, Google Play 한국 대체 결제(Play Billing Library 9.1)            |
+| UI         | Tailwind CSS v4, shadcn/ui(Radix), Vaul, Sonner, Motion                 |
+| 지도, 날씨 | react-leaflet + OpenStreetMap, Open-Meteo                               |
+| 언어       | next-intl(`messages/ko.json`, `en.json`)                                |
+| 모바일     | Capacitor(Android), 홈 화면 위젯은 Jetpack Glance                       |
+| 품질       | Vitest(단위, 통합, 실제 DB), Playwright(e2e), GitHub Actions, Sentry    |
 
 ```
-src/app/         라우트: login, onboarding, home(우리, 대화, 기억 + 시트), legal, account, api
-src/server/      tRPC 라우터와 서버 전용 로직(권한, 요청 제한, 계정 삭제, 위치 제공 기록, Play 보고)
+src/app/         라우트: login, demo, onboarding, home(우리, 대화, 기억 + 시트), legal, account, api
+src/server/      tRPC 라우터와 서버 전용 로직(권한, 요청 제한, 데모 세션 및 봇, 계정 삭제, 위치 제공 기록, Play 보고)
 src/lib/         순수 로직(시간, 거리, 요금제, 상황 카드, 비행, 조사)과 외부 서비스 클라이언트
 src/legal/       개인정보처리방침, 이용약관, 위치기반서비스 약관
 prisma/          스키마와 마이그레이션
@@ -169,6 +170,8 @@ npm run dev:seed-couple       # 페어링된 테스트 커플 만들기(출력�
 ```
 
 지금은 `.env.example`의 키가 있으면 외부 연동까지 실제 테스트 모드로 돌고, Stripe 키가 없어도 `npm run verify`와 `npm run test:e2e`는 내장 시뮬레이터(`scripts/stripe-sim.mjs`)를 자동으로 띄워 구독 시나리오까지 건너뛰지 않고 검증합니다.
+
+로컬이나 데모 배포 환경에서 `.env`에 `DEMO_MODE=true`를 설정하면 Google 로그인 없이 `/demo`에서 한영 규칙 기반 가상 파트너와 페어링된 임시 2인 공간을 바로 체험할 수 있습니다. 체험 공간은 24시간 뒤 자동 정리되며 결제와 미디어 업로드는 차단됩니다.
 
 | 명령                                        | 하는 일                                                              |
 | ------------------------------------------- | -------------------------------------------------------------------- |

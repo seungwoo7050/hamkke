@@ -26,6 +26,11 @@ export const REQUEST_LIMITS = {
     { max: 30, windowMs: 10 * MINUTE },
     { max: 300, windowMs: DAY },
   ],
+  // 데모 세션 생성은 IP 단위로 제한해 임시 공간이 무한 생성되지 않게 막는다.
+  demoStart: [
+    { max: 5, windowMs: 10 * MINUTE },
+    { max: 20, windowMs: DAY },
+  ],
 } as const;
 
 export const chatMessageCheck = (userId: string): Check[] => [
@@ -49,4 +54,8 @@ export const billingSessionCheck = (userId: string): Check[] => [
 
 export const anyMutationCheck = (userId: string): Check[] => [
   { bucket: "mutation", subject: userId, limits: REQUEST_LIMITS.anyMutation },
+];
+
+export const demoStartCheck = (ip: string): Check[] => [
+  { bucket: "demo.start", subject: ip, limits: REQUEST_LIMITS.demoStart },
 ];

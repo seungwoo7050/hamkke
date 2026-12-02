@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
+import { isDemoEmail } from "@/server/demo";
 import { getCurrentPairingStatus } from "@/server/pairing/current-status";
 import { isPrivateRealtimeEnabled } from "@/server/realtime-token";
 import { createTRPCContext } from "@/server/trpc/context";
@@ -8,6 +9,7 @@ import { NowSeedProvider } from "@/lib/use-now";
 import { appRouter } from "@/server/trpc/routers/_app";
 import { AppEffects } from "./app-effects";
 import { BottomNav } from "./bottom-nav";
+import { DemoBanner } from "./demo-banner";
 import { LocationProvider } from "./location-context";
 import { PresenceProvider } from "./presence-context";
 import { SpaceRealtimeProvider } from "./realtime-context";
@@ -43,6 +45,7 @@ export default async function HomeLayout({ children }: LayoutProps<"/home">) {
 
   // Realtime private 채널 전환 여부 - 서버에 서명 키가 있을 때만(없으면 공개 채널).
   const privateChannel = isPrivateRealtimeEnabled();
+  const isDemo = isDemoEmail(session.user.email);
 
   return (
     <NowSeedProvider value={renderedAt()}>
@@ -59,6 +62,7 @@ export default async function HomeLayout({ children }: LayoutProps<"/home">) {
               privateChannel={privateChannel}
             >
               <div className="mx-auto flex h-dvh w-full max-w-md flex-col">
+                {isDemo && <DemoBanner />}
                 <AppEffects currentUserId={session.user.id} />
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
                 <BottomNav />

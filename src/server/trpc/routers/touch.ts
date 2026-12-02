@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { replyAsDemoBotToTouch } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { reportError } from "@/lib/report-error";
 
@@ -19,6 +20,11 @@ export const touchRouter = router({
       title: "Hamkke",
       body: t("push.touch"),
     })).catch(reportError("push.touch"));
+
+    await replyAsDemoBotToTouch({
+      spaceId: ctx.space.id,
+      senderId: ctx.session.user.id,
+    }).catch(reportError("demo.touch"));
 
     return touch;
   }),

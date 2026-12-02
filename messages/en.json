@@ -25,7 +25,20 @@
     "emailSubmit": "Email me a sign-in link",
     "agree": "By signing in, you agree to the <terms>Terms of service</terms> and <privacy>Privacy policy</privacy>.",
     "rateLimited": "You've asked for a lot of sign-in links, so we've paused this for a bit. Try again in {minutes, plural, one {# minute} other {# minutes}}.",
-    "deleted": "Your account and your shared space have been deleted. Thanks for being here."
+    "deleted": "Your account and your shared space have been deleted. Thanks for being here.",
+    "demoLink": "Try without Google sign-in"
+  },
+  "demo": {
+    "title": "Try without signing in",
+    "description": "Explore a private space already paired with a virtual long-distance partner.",
+    "pointPartner": "Pre-filled with New York & Tokyo timezones, sample chats, daily question, flight, and capsules.",
+    "pointBot": "Send a message, tap Touch, or answer today's question and your virtual partner will reply.",
+    "pointReset": "Demo spaces reset automatically after 24 hours. Billing and media uploads are disabled.",
+    "start": "Open demo space",
+    "backToLogin": "Back to sign in",
+    "rateLimited": "Too many demo sessions requested. Try again in {minutes, plural, one {# minute} other {# minutes}}.",
+    "banner": "Demo mode · resets in 24h",
+    "exit": "Exit demo"
   },
   "onboarding": {
     "title": "Connect with your person",
@@ -479,7 +492,8 @@
     "airportNotFound": "Couldn't find that airport",
     "sameAirport": "Departure and arrival airports are the same",
     "noPartner": "Your person hasn't joined yet",
-    "arrivalTime": "Check the arrival time. It has to be within 20 hours of departure"
+    "arrivalTime": "Check the arrival time. It has to be within 20 hours of departure",
+    "demoRestricted": "This action is disabled in demo mode."
   },
   "push": {
     "touch": "Your person is thinking of you",

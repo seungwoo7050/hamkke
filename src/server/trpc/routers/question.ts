@@ -11,6 +11,7 @@ import { josa } from "@/lib/josa";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { replyAsDemoBotToQuestion } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
 import { reportError } from "@/lib/report-error";
@@ -90,6 +91,12 @@ export const questionRouter = router({
           }),
         };
       }).catch(reportError("push.questionAnswered"));
+
+      await replyAsDemoBotToQuestion({
+        spaceId: ctx.space.id,
+        senderId: ctx.session.user.id,
+        locale: ctx.locale,
+      }).catch(reportError("demo.question"));
 
       return answer;
     }),

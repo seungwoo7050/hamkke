@@ -216,6 +216,13 @@ export function ChatView({
       onSuccess: (message) => {
         setMessages((prev) => mergeById(prev, [message]));
         setDraft("");
+        // Realtime이 연결되지 않은 환경(로컬·데모)에서도 봇 답장 등 최신 메시지를 바로 반영한다.
+        if (!realtimeConnected) {
+          void trpcClient.chat.list
+            .query({ limit: 10 })
+            .then((res) => setMessages((prev) => mergeById(prev, res.messages)))
+            .catch(() => {});
+        }
       },
       // 보내기 횟수 한도에 걸리면 남은 시간을 안내한다(입력한 글은 그대로 남는다).
       onError: (err) => {
@@ -226,7 +233,12 @@ export function ChatView({
 
   const sendTouchMutation = useMutation(
     trpc.touch.send.mutationOptions({
-      onSuccess: (touch) => setLiveTouches((prev) => [...prev, touch]),
+      onSuccess: (touch) => {
+        setLiveTouches((prev) => [...prev, touch]);
+        if (!realtimeConnected) {
+          void queryClient.invalidateQueries(trpc.touch.list.queryFilter());
+        }
+      },
     }),
   );
 

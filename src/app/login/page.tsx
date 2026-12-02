@@ -6,6 +6,7 @@ import { Logo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getTranslations } from "next-intl/server";
+import { isDemoModeEnabled } from "@/server/demo";
 import { clientIpFrom, magicLinkChecks } from "@/server/magic-link-limit";
 import { retryAfterMs } from "@/server/rate-limit";
 
@@ -15,6 +16,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
     redirect("/onboarding");
   }
   const t = await getTranslations("login");
+  const demoEnabled = isDemoModeEnabled();
   const { limited, deleted } = await searchParams;
   const limitedMinutes = typeof limited === "string" ? Number(limited) : NaN;
 
@@ -82,6 +84,14 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           privacy: (chunks) => <LegalLink href="/legal/privacy">{chunks}</LegalLink>,
         })}
       </p>
+
+      {demoEnabled && (
+        <p className="text-muted-foreground border-border border-t pt-4 text-center text-xs">
+          <Link href="/demo" className="text-foreground underline underline-offset-4">
+            {t("demoLink")}
+          </Link>
+        </p>
+      )}
     </main>
   );
 }

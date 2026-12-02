@@ -12,6 +12,7 @@ import { stripe } from "@/lib/stripe";
 import { consumeOrThrow } from "@/server/rate-limit";
 import { billingSessionCheck } from "@/server/request-limits";
 import { storageUsedBytes } from "@/server/storage-quota";
+import { assertNotDemoUser } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
 
@@ -79,6 +80,7 @@ export const billingRouter = router({
       z.object({ externalTransactionToken: z.string().min(1).max(4096).optional() }).optional(),
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
       const playToken = input?.externalTransactionToken;
       // 유료 플랜이 닫혀 있으면 화면에 버튼이 없어도 API로 결제를 시작할 수 없게.
       if (!isPremiumOpen()) {
@@ -156,6 +158,7 @@ export const billingRouter = router({
   // 해지/결제수단 변경은 자체 UI로 구현하지 않고 Stripe Customer Portal로
   // 위임한다(ARCHITECTURE.md §6).
   createPortalSession: spaceProcedure.mutation(async ({ ctx }) => {
+    assertNotDemoUser(ctx.session.user.email, ctx.locale);
     await consumeOrThrow(billingSessionCheck(ctx.session.user.id), ctx.locale);
     const subscription = await prisma.subscription.findUnique({
       where: { spaceId: ctx.space.id },

@@ -8,6 +8,7 @@ import { chatMessageCheck, uploadUrlCheck } from "@/server/request-limits";
 import { assertStorageAvailable } from "@/server/storage-quota";
 import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
+import { assertNotDemoUser, replyAsDemoBotToChat } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import type { TRPCContext } from "../context";
 import { reportError } from "@/lib/report-error";
@@ -95,6 +96,13 @@ export const chatRouter = router({
         body: input.content.length > 40 ? `${input.content.slice(0, 40)}…` : input.content,
       })).catch(reportError("push.chat"));
 
+      await replyAsDemoBotToChat({
+        spaceId: ctx.space.id,
+        senderId: ctx.session.user.id,
+        content: input.content,
+        locale: ctx.locale,
+      }).catch(reportError("demo.chat"));
+
       return message;
     }),
 
@@ -108,6 +116,7 @@ export const chatRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
       await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);
@@ -127,6 +136,7 @@ export const chatRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
       await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);
@@ -147,6 +157,7 @@ export const chatRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
       await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);

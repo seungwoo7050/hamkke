@@ -8,6 +8,7 @@ import { consumeOrThrow } from "@/server/rate-limit";
 import { uploadUrlCheck } from "@/server/request-limits";
 import { assertStorageAvailable } from "@/server/storage-quota";
 import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
+import { assertNotDemoUser } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
 
@@ -53,6 +54,7 @@ export const momentRouter = router({
         }),
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
       await assertMomentQuota(ctx.space.id, ctx.locale);
       await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
