@@ -12,6 +12,7 @@ const personSelect = {
   name: true,
   image: true,
   timezone: true,
+  deviceLocale: true,
   locationSharingEnabled: true,
 } as const;
 
@@ -80,9 +81,9 @@ export const homeRouter = router({
       weatherAt(partnerPing),
     ]);
 
-    // 상대 위치로 계산한 거리·현지 날씨가 나에게 가면 상대 위치의 제공이다(위치정보법 §16②).
+    // 상대 위치로 계산한 거리·현지 날씨·최신 좌표가 나에게 가면 상대 위치의 제공이다(위치정보법 §16②).
     const distance = myPing && partnerPing ? distanceKm(myPing, partnerPing) : null;
-    if (partner && (distance !== null || partnerWeather)) {
+    if (partner && (partnerPing || distance !== null || partnerWeather)) {
       await recordLocationProvision(partner.id, myId, "derived");
     }
 
@@ -90,6 +91,9 @@ export const homeRouter = router({
       me: { ...me, timezone: myTz, weather: myWeather },
       partner: partner
         ? { ...partner, timezone: validTimeZoneOrNull(partner.timezone), weather: partnerWeather }
+        : null,
+      partnerStatus: partner
+        ? { sharing: partner.locationSharingEnabled, location: partnerPing }
         : null,
       distanceKm: distance,
       lastTouchReceivedAt: lastTouch?.createdAt ?? null,

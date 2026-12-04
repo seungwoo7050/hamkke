@@ -110,6 +110,7 @@ describe("home 라우터 (통합)", () => {
     expect(summary.distanceKm).toBeNull();
     expect(summary.me.weather).toBeNull();
     expect(summary.partner?.weather).toBeNull();
+    expect(summary.partnerStatus).toEqual({ sharing: false, location: null });
   });
 
   it("둘 다 위치공유 중이면 마지막 위치 사이 거리와 날씨를 돌려준다", async () => {
@@ -130,6 +131,9 @@ describe("home 라우터 (통합)", () => {
     expect(summary.distanceKm).toBeGreaterThan(8800);
     expect(summary.distanceKm).toBeLessThan(8900);
     expect(summary.me.weather?.description).toBe("맑음");
+    expect(summary.partnerStatus?.sharing).toBe(true);
+    expect(summary.partnerStatus?.location).toMatchObject({ lat: 51.5072, lng: -0.1276 });
+    expect(summary.me.deviceLocale).toBeNull();
   });
 
   it("날씨 조회가 실패해도 장면 전체는 실패하지 않는다", async () => {

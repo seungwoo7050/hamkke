@@ -5,7 +5,11 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useStore } from "zustand";
 import { isPartnerPresent, type PresenceState } from "@/lib/presence";
 import { createPresenceStore, type TypingHandler } from "@/lib/space-stores";
-import { ensureRealtimeAuth, getSupabaseBrowserClient } from "@/lib/supabase/browser";
+import {
+  ensureRealtimeAuth,
+  getSupabaseBrowserClient,
+  setRealtimePublicMode,
+} from "@/lib/supabase/browser";
 import { spacePresenceChannelName } from "@/lib/supabase/channels";
 
 type ClientChannel = {
@@ -46,6 +50,7 @@ export function PresenceProvider({
   const channelRef = useRef<RealtimeChannel | null>(null);
 
   useEffect(() => {
+    if (!privateChannel) setRealtimePublicMode();
     const supabase = getSupabaseBrowserClient();
     const { setPartnerPresent, notifyTyping } = store.getState();
     let channel: RealtimeChannel | null = null;
@@ -57,8 +62,7 @@ export function PresenceProvider({
       else void channel.untrack();
     };
 
-    // 토큰을 먼저 넣고 구독한다(private 채널의 첫 입장이 공개 키로 거절되지 않게).
-    void ensureRealtimeAuth().then(() => {
+    const subscribe = () => {
       if (cancelled) return;
       const ch = supabase.channel(spacePresenceChannelName(spaceId), {
         config: { presence: { key: currentUserId }, private: privateChannel },
@@ -74,7 +78,14 @@ export function PresenceProvider({
         .subscribe((status) => {
           if (status === "SUBSCRIBED") trackVisibility();
         });
-    });
+    };
+
+    if (privateChannel) {
+      // 토큰을 먼저 넣고 구독한다(private 채널의 첫 입장이 공개 키로 거절되지 않게).
+      void ensureRealtimeAuth().then(subscribe);
+    } else {
+      subscribe();
+    }
     document.addEventListener("visibilitychange", trackVisibility);
 
     return () => {

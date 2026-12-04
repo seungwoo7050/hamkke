@@ -4,7 +4,11 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useStore } from "zustand";
 import { createRealtimeStore, type BroadcastHandler } from "@/lib/space-stores";
-import { ensureRealtimeAuth, getSupabaseBrowserClient } from "@/lib/supabase/browser";
+import {
+  ensureRealtimeAuth,
+  getSupabaseBrowserClient,
+  setRealtimePublicMode,
+} from "@/lib/supabase/browser";
 import { spaceChannelName } from "@/lib/supabase/channels";
 
 // 메인 채널은 서버만 보낸다(src/lib/supabase/broadcast.ts) - 화면은 받기만 한다. 클라이언트가
@@ -38,18 +42,25 @@ export function SpaceRealtimeProvider({
   const listen = useStore(store, (s) => s.listen);
 
   useEffect(() => {
+    if (!privateChannel) setRealtimePublicMode();
     const supabase = getSupabaseBrowserClient();
     const { dispatch, setConnected } = store.getState();
     let channel: RealtimeChannel | null = null;
     let cancelled = false;
-    // 토큰을 먼저 넣고 구독한다(private 채널의 첫 입장이 공개 키로 거절되지 않게).
-    void ensureRealtimeAuth().then(() => {
+    const subscribe = () => {
       if (cancelled) return;
       channel = supabase
         .channel(spaceChannelName(spaceId), { config: { private: privateChannel } })
         .on("broadcast", { event: "*" }, (msg) => dispatch(msg.event, msg.payload))
         .subscribe((status) => setConnected(status === "SUBSCRIBED"));
-    });
+    };
+
+    if (privateChannel) {
+      // 토큰을 먼저 넣고 구독한다(private 채널의 첫 입장이 공개 키로 거절되지 않게).
+      void ensureRealtimeAuth().then(subscribe);
+    } else {
+      subscribe();
+    }
 
     return () => {
       cancelled = true;

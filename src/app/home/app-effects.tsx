@@ -7,6 +7,7 @@ import { onAnyForegroundMessage, registerAnyPushOnOpen } from "@/lib/push-client
 import { matchAcceptLanguage } from "@/i18n/config";
 import { useTRPC } from "@/trpc/client";
 import { useSpaceBroadcast } from "./realtime-context";
+import { useSpace } from "./space-context";
 import { TOUCH_RECEIVED_EVENT } from "./touch-received";
 
 // 화면을 그리지 않고, 탭과 무관하게 앱이 열려 있는 동안 계속 살아 있어야 하는
@@ -15,18 +16,22 @@ import { TOUCH_RECEIVED_EVENT } from "./touch-received";
 // 문제가 생긴다.
 export function AppEffects({ currentUserId }: { currentUserId: string }) {
   const trpc = useTRPC();
+  const { summary } = useSpace();
   const registerPushTokenMutation = useMutation(trpc.push.registerToken.mutationOptions());
   const setTimezoneMutation = useMutation(trpc.profile.setTimezone.mutationOptions());
   const setDeviceLocaleMutation = useMutation(trpc.profile.setDeviceLocale.mutationOptions());
 
   useEffect(() => {
-    // 브라우저가 아는 실제 타임존으로 동기화 - 여행 등으로 위치가 바뀌어도
-    // 다음 방문 때 자동으로 맞는다.
+    // 브라우저가 아는 실제 타임존·기기 언어가 저장값과 다를 때만 동기화해
+    // 매 진입마다 불필요한 DB 쓰기 트랜잭션이 발생하지 않게 한다.
     const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (detected) setTimezoneMutation.mutate({ timezone: detected });
-    // 기기 언어도 같은 방식으로 - 언어를 고르지 않은 사람의 푸시가 화면과 같은
-    // 언어로 가게 한다(profile.setDeviceLocale).
-    setDeviceLocaleMutation.mutate({ locale: matchAcceptLanguage(navigator.languages.join(",")) });
+    if (detected && detected !== summary.me.timezone) {
+      setTimezoneMutation.mutate({ timezone: detected });
+    }
+    const detectedLocale = matchAcceptLanguage(navigator.languages.join(","));
+    if (detectedLocale !== (summary.me.deviceLocale ?? null)) {
+      setDeviceLocaleMutation.mutate({ locale: detectedLocale });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

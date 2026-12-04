@@ -167,9 +167,13 @@ export function ChatView({
     [listenTyping, currentUserId],
   );
 
-  // 끊겼다 다시 연결되면 그사이 온 메시지가 있을 수 있어 다시 읽음 처리한다.
+  // 끊겼다 다시 연결됐을 때(false→true 전이)만 그사이 온 메시지를 다시 읽음 처리한다.
+  // 이미 연결된 상태로 탭에 들어온 첫 마운트는 위 useEffect가 한 번만 처리한다.
+  const prevConnectedRef = useRef(realtimeConnected);
   useEffect(() => {
-    if (realtimeConnected) markReadMutation.mutate();
+    const wasConnected = prevConnectedRef.current;
+    prevConnectedRef.current = realtimeConnected;
+    if (!wasConnected && realtimeConnected) markReadMutation.mutate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realtimeConnected]);
 

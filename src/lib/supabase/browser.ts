@@ -13,6 +13,14 @@ let cached: IssuedToken | null = null;
 let publicMode = false;
 let inflight: Promise<IssuedToken | null> | null = null;
 
+/**
+ * 서버가 private 채널 서명 키가 없는 공개 채널 모드임을 SSR 단계에서 이미 알려준 경우
+ * /api/trpc/realtime.token 왕복과 하트비트 재조회를 건너뛰고 곧바로 publishable key를 쓴다.
+ */
+export function setRealtimePublicMode() {
+  publicMode = true;
+}
+
 async function fetchRealtimeToken(): Promise<IssuedToken | null> {
   const res = await fetch("/api/trpc/realtime.token", { cache: "no-store" });
   if (!res.ok) throw new Error(`realtime token ${res.status}`);

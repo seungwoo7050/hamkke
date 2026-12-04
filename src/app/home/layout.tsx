@@ -37,10 +37,7 @@ export default async function HomeLayout({ children }: LayoutProps<"/home">) {
     redirect("/onboarding");
   }
 
-  const [summary, partnerStatus] = await Promise.all([
-    caller.home.summary(),
-    caller.location.partnerStatus(),
-  ]);
+  const summary = await caller.home.summary();
 
   // Realtime private 채널 전환 여부 - 서버에 서명 키가 있을 때만(없으면 공개 채널).
   const privateChannel = isPrivateRealtimeEnabled();
@@ -53,7 +50,7 @@ export default async function HomeLayout({ children }: LayoutProps<"/home">) {
           <LocationProvider
             currentUserId={session.user.id}
             initialSharing={summary.me.locationSharingEnabled}
-            initialPartnerStatus={partnerStatus}
+            initialPartnerStatus={summary.partnerStatus}
           >
             <PresenceProvider
               spaceId={status.spaceId}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { LogOut, MapPin } from "lucide-react";
@@ -32,17 +33,22 @@ import { displayName, usePartnerName, useSpace } from "./space-context";
 export function SettingsSheet() {
   const { summary } = useSpace();
   const { sharing, toggleSharing, togglePending } = useLocationSharing();
+  const [open, setOpen] = useState(false);
   const tl = useTranslations("legal");
   const trpc = useTRPC();
   // 위치 제공 내역(위치정보법 §19) - 30일마다 알림으로도 보내지만 언제든 여기서 본다.
-  const provided = useQuery({ ...trpc.location.providedRecently.queryOptions(), enabled: sharing });
+  // 시트가 닫혀 있는 첫 마운트에서는 조회하지 않고, 설정 시트를 열었을 때만 불러온다.
+  const provided = useQuery({
+    ...trpc.location.providedRecently.queryOptions(),
+    enabled: open && sharing,
+  });
   const t = useTranslations("settings");
   const tc = useTranslations("common");
   const myName = displayName(summary.me, tc("me"));
   const partnerName = usePartnerName();
 
   return (
-    <Drawer>
+    <Drawer open={open} onOpenChange={setOpen}>
       <DrawerTrigger aria-label={t("open")} className="rounded-full">
         <PersonAvatar person={summary.me} who="me" fallback={tc("me")} />
       </DrawerTrigger>

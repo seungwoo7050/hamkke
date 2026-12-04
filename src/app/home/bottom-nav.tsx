@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -24,13 +24,18 @@ const TABS = [
 function useUnreadCount(pathname: string) {
   const trpc = useTRPC();
   const { currentUserId, summary } = useSpace();
+  const [initialDataUpdatedAt] = useState(() => Date.now());
+  const prevPathnameRef = useRef(pathname);
   const query = useQuery({
     ...trpc.chat.unreadCount.queryOptions(),
     initialData: summary.unreadCount,
+    initialDataUpdatedAt,
   });
   const { refetch } = query;
 
   useEffect(() => {
+    if (prevPathnameRef.current === pathname) return;
+    prevPathnameRef.current = pathname;
     void refetch();
   }, [pathname, refetch]);
 
@@ -58,6 +63,7 @@ export function BottomNav() {
           <Link
             key={href}
             href={href}
+            prefetch={false}
             aria-current={active ? "page" : undefined}
             aria-label={
               href === "/home/chat" && unread > 0
