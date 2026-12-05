@@ -64,7 +64,7 @@ flowchart TB
     BG["Next.js after()<br/>푸시 알림, 데모 봇 응답, 만료 정리"]
   end
 
-  DB[("Supabase Postgres (ap-southeast-1)<br/>Prisma 7 (pool max 5), 22개 모델 전 테이블 RLS")]
+  DB[("Supabase Postgres (ap-southeast-1)<br/>Prisma 7 (Vercel max 1), 22개 모델 전 테이블 RLS")]
   RT["Supabase Realtime<br/>space:{id} 서버 전용 / space:{id}:presence"]
   R2["Cloudflare R2<br/>pending/ 2단계 승격, 서명 PUT/GET"]
   STRIPE["Stripe<br/>Checkout, Portal, Webhook"]
@@ -138,7 +138,7 @@ flowchart LR
 
 ### 4. 추가 운영 설계 요약
 
-- **서버리스 풀 안정화 및 비동기 분리**: 운영 DB(`ap-southeast-1`)와 지연을 줄이도록 Vercel 함수 리전을 `sin1`([`vercel.json`](vercel.json))으로 고정하고, Prisma 커넥션 풀 상한(`max: 5`, [`prisma.ts`](src/lib/prisma.ts)), `React.cache(auth)`([`auth.ts`](src/auth.ts)), 언어 변경 시 언어 종속 쿼리(`question`, `flight`, `home`) 선별 무효화([`language-section.tsx`](src/app/home/language-section.tsx)), Next.js `after()` 비동기 분리([`after-response.ts`](src/server/after-response.ts))를 적용했습니다. 비로그인 `/demo`는 스키마 변경 없이 `@demo.hamkke.local` 도메인으로 가상 커플 공간과 규칙 기반 봇 응답을 제공합니다([`demo.ts`](src/server/demo.ts)).
+- **서버리스 풀 안정화, 마운트 쿼리 절감 및 비동기 분리**: 운영 DB(`ap-southeast-1`)와 지연을 줄이도록 Vercel 함수 리전을 `sin1`([`vercel.json`](vercel.json))으로 고정했습니다. Supabase Free Session pooler(`5432`, 전역 15 커넥션)에서 람다별 풀 경합으로 발생하던 `P2039(EMAXCONNSESSION)` 오류와 세션 조회 실패 시 `/login` 이탈을 해소하기 위해 Vercel 환경 Prisma 풀을 `max: 1`, `idleTimeoutMillis: 2_000`, `allowExitOnIdle: true`, 프로덕션 `globalThis` 싱글톤([`prisma.ts`](src/lib/prisma.ts))으로 전환했습니다. 또한 `HomeLayout`의 `partnerStatus` 및 `deviceLocale` 통합([`home.ts`](src/server/trpc/routers/home.ts), [`layout.tsx`](src/app/home/layout.tsx)), 공개 채널 모드 `/api/trpc/realtime.token` 생략([`browser.ts`](src/lib/supabase/browser.ts)), 닫힌 설정 시트와 초기 마운트 `unreadCount` 및 `<Link prefetch={false}>` 정리([`settings-sheet.tsx`](src/app/home/settings-sheet.tsx), [`bottom-nav.tsx`](src/app/home/bottom-nav.tsx)), 변경 없는 프로필 쓰기와 중복 `chat.markRead` 제거([`app-effects.tsx`](src/app/home/app-effects.tsx), [`chat-view.tsx`](src/app/home/chat-view.tsx)), `React.cache(auth)`([`auth.ts`](src/auth.ts)), 언어 종속 쿼리(`question`, `flight`, `home`) 선별 무효화([`language-section.tsx`](src/app/home/language-section.tsx)), Next.js `after()` 비동기 분리([`after-response.ts`](src/server/after-response.ts))를 함께 적용해 실배포 3라운드 연속 검증에서 HTTP 500과 `/login` 이탈 0건을 확인했습니다. 비로그인 `/demo`는 스키마 변경 없이 `@demo.hamkke.local` 도메인으로 가상 커플 공간과 규칙 기반 봇 응답을 제공합니다([`demo.ts`](src/server/demo.ts)).
 - **Redis 없는 레이트리밋, 양방향 페어링, 회원 탈퇴**: `pg_advisory_xact_lock` 기반 슬라이딩 윈도우와 선점 후 해제(Reserve-and-Release)로 초대코드 추측 동시 30건 요청을 정확히 5건 검사 + 25건 `429`로 제어하고([`pairing/rate-limit.ts`](src/server/pairing/rate-limit.ts)), 조건부 `UPDATE`로 동시 수락 및 양방향 코드 교착을 해소합니다([`pairing.ts`](src/server/trpc/routers/pairing.ts)). 계정 삭제는 Stripe 즉시 해지, R2 접두사 삭제, DB 연쇄 삭제 순으로 처리합니다([`account-deletion.ts`](src/server/account-deletion.ts)).
 - **위치정보법 준수 및 오류 스크러빙**: 위치 제공 기록은 `INSERT ... ON CONFLICT DO UPDATE`로 시간당 1행 병합(동시 10건 -> 1행)과 186일 쓰기 시점 정리, CAS 30일 묶음 고지를 구현했습니다([`location-provision.ts`](src/server/location-provision.ts)). 지오펜스는 정확도 필터와 `50m + accuracy` 히스테리시스를 적용하고([`geofence.ts`](src/lib/geofence.ts)), Sentry 전송 전 이메일, 메시지 본문, 좌표, 토큰을 재귀 제거합니다([`sentry-scrub.ts`](src/lib/sentry-scrub.ts)).
 - **비행 추정, 시간대, 한국어 조사**: 탑승권 바코드(IATA BCBP)는 브라우저에서 편명, 공항, 날짜만 추출하고 이름과 예약번호는 파기합니다([`boarding-pass-scan.tsx`](src/app/home/boarding-pass-scan.tsx), [`bcbp.ts`](src/lib/bcbp.ts)). 대권 경로와 날짜변경선 보정([`flight.ts`](src/lib/flight.ts)), `@date-fns/tz` 기반 시간대 검증([`timezone.ts`](src/lib/timezone.ts)), `es-hangul` 기반 조사 처리([`josa.ts`](src/lib/josa.ts))를 순수 함수로 분리했습니다.
