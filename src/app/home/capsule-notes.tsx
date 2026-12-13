@@ -9,7 +9,7 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DateTimeField } from "@/components/ui/date-field";
-import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useFormat } from "@/i18n/use-format";
 import { toLocalInputValue } from "@/lib/datetime";
 import { bestTimes } from "@/lib/flight";
@@ -293,7 +293,7 @@ function CapsuleForm({
       }}
     >
       <UpgradeHint usageKey="activeCapsules" />
-      <Input
+      <Textarea
         value={content}
         onChange={(e) => setContent(e.target.value)}
         placeholder={flightId ? t("placeholderLanding") : t("placeholder")}

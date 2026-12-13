@@ -50,10 +50,12 @@ export function Section({
               </Button>
             </DrawerTrigger>
             <DrawerContent>
-              <DrawerHeader className="pb-4">
-                <DrawerTitle>{addTitle}</DrawerTitle>
-              </DrawerHeader>
-              {renderAdd(() => setOpen(false))}
+              <div className="overflow-y-auto">
+                <DrawerHeader className="pb-4">
+                  <DrawerTitle>{addTitle}</DrawerTitle>
+                </DrawerHeader>
+                {renderAdd(() => setOpen(false))}
+              </div>
             </DrawerContent>
           </Drawer>
         )}
@@ -91,11 +93,12 @@ export function EmptyRow({ children }: { children: React.ReactNode }) {
   return <p className="text-muted-foreground py-2 text-sm">{children}</p>;
 }
 
-/** 목록을 불러오는 동안 빈 상태 문구가 잠깐 비치지 않게 작은 모티프를 둔다. */
+/** 목록을 불러오는 동안 빈 상태 문구가 잠깐 비치지 않게 높이 안정적인 스켈레톤을 둔다. */
 export function LoadingRow() {
   return (
-    <div className="py-2">
-      <LoadingMotif compact />
+    <div aria-busy="true" className="flex flex-col gap-2 py-2">
+      <div className="bg-muted h-12 animate-pulse rounded-lg" />
+      <div className="bg-muted h-12 animate-pulse rounded-lg opacity-60" />
     </div>
   );
 }

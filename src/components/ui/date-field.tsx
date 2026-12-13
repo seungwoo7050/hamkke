@@ -32,10 +32,12 @@ export function DateField({
   value,
   onChange,
   label,
+  alwaysShowYear = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   label: string;
+  alwaysShowYear?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const fmt = useFormat();
@@ -54,7 +56,10 @@ export function DateField({
         )}
       >
         <CalendarDays className="text-muted-foreground size-5" />
-        {fmt.ymd(ymd, { weekday: true, year: ymd.y !== new Date().getFullYear() })}
+        {fmt.ymd(ymd, {
+          weekday: true,
+          year: alwaysShowYear || ymd.y !== new Date().getFullYear(),
+        })}
       </button>
       {open && (
         <div className="border-border mt-1 rounded-lg border p-2">

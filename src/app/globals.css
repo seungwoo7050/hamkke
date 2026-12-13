@@ -355,6 +355,14 @@
   stroke-opacity: 0.5;
   fill: none;
 }
+/* 사진·영상 미디어맵 동선(src/app/home/moment-map.tsx) */
+.hamkke-map .moment-route-path {
+  stroke: var(--color-ember);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 6;
+  stroke-opacity: 0.85;
+  fill: none;
+}
 
 /* 언어별 폰트 토큰(DESIGN.md §3.2). 컴포넌트는 font-handwritten만 쓰고, 언어마다
    다른 건 여기서 <html lang>으로 고른다. Gaegu의 라틴 글자는 자간이 넓어 영어만
