@@ -10,6 +10,7 @@ import { AppEffects } from "./app-effects";
 import { BottomNav } from "./bottom-nav";
 import { DemoBanner } from "./demo-banner";
 import { LocationProvider } from "./location-context";
+import { PatchNotesAutoDialog } from "./patch-notes-dialog";
 import { PresenceProvider } from "./presence-context";
 import { SpaceRealtimeProvider } from "./realtime-context";
 import { SpaceProvider } from "./space-context";
@@ -64,6 +65,7 @@ export default async function HomeLayout({ children }: LayoutProps<"/home">) {
                 <BottomNav />
               </div>
               <TouchReceived />
+              <PatchNotesAutoDialog isDemo={isDemo} />
             </PresenceProvider>
           </LocationProvider>
         </SpaceRealtimeProvider>

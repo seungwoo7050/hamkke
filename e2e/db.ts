@@ -110,3 +110,8 @@ export async function shareLocation(userId: string, latitude: number, longitude:
     [id(), userId, latitude, longitude],
   );
 }
+
+/** 기존 사용자 패치노트 팝업 검증용 - 가입 시각을 특정 시점으로 설정한다. */
+export async function setUserCreatedAt(userId: string, isoDate: string) {
+  await pool.query(`UPDATE "User" SET "createdAt" = $1 WHERE id = $2`, [new Date(isoDate), userId]);
+}

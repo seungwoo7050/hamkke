@@ -1,0 +1,109 @@
+import { expect, test } from "@playwright/test";
+import { cleanup, createPairedCouple, setUserCreatedAt } from "./db";
+
+const userIds: string[] = [];
+
+test.afterAll(async () => {
+  await cleanup(userIds);
+});
+
+test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·수정, 이름 변경, 즉시 탭 전환", async ({
+  browser,
+  baseURL,
+}) => {
+  const [a, b] = await createPairedCouple(["서준", "지우"], {
+    locale: "ko",
+    timezones: ["Asia/Seoul", "America/New_York"],
+  });
+  userIds.push(a.userId, b.userId);
+
+  const context = await browser.newContext({ timezoneId: "Asia/Seoul", locale: "ko-KR" });
+  await context.addCookies([{ ...a.sessionCookie, url: baseURL! }]);
+  const page = await context.newPage();
+
+  // 신규 가입 계정은 패치노트 팝업이 자동으로 뜨지 않는다.
+  await page.goto("/home");
+  await expect(page.getByRole("region", { name: "지금 우리" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "함께가 새로워졌어요" })).toHaveCount(0);
+
+  // 탭 전환 시 전체 화면 로딩 모티프 없이 바로 전환된다.
+  await page.getByRole("link", { name: /대화/ }).click();
+  await expect(page).toHaveURL(/\/home\/chat$/);
+  await expect(page.getByPlaceholder("메시지")).toBeVisible();
+
+  // '+' 플로팅 메뉴에 3개 액션(사진·영상 / 음성 녹음 / 생각하고 있어요)이 세로 1열로 뜬다.
+  await page.getByRole("button", { name: "첨부 및 더보기" }).click();
+  await expect(page.getByRole("button", { name: "사진·영상 보내기" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "음성 메시지 녹음" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "생각하고 있어요 보내기" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 멀티라인 textarea에 Shift+Enter로 여러 줄을 입력하고 전송한다.
+  const input = page.getByPlaceholder("메시지");
+  await input.click();
+  await input.type("첫 번째 줄");
+  await page.keyboard.press("Shift+Enter");
+  await input.type("두 번째 줄");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(page.getByText("첫 번째 줄\n두 번째 줄")).toBeVisible();
+
+  // 기억 탭에서 과거 연도 기념일 생성 -> 시작 연도 표기 확인 -> 탭하여 수정.
+  await page.getByRole("link", { name: /기억/ }).click();
+  await expect(page).toHaveURL(/\/home\/memories$/);
+  await page.getByRole("button", { name: "기념일 추가" }).click();
+  await page.getByPlaceholder("예: 생일").fill("처음 만난 날");
+  await page.getByRole("button", { name: /\d+월 \d+일/ }).click();
+  // 연도 드롭다운으로 2022년으로 한 번에 이동한다.
+  await page.getByRole("combobox", { name: "연도 선택" }).selectOption("2022");
+  await page.getByRole("gridcell", { name: "15" }).getByRole("button").first().click();
+  await page.getByRole("button", { name: "추가", exact: true }).click();
+
+  await expect(page.getByText("처음 만난 날")).toBeVisible();
+  await expect(page.getByText(/2022년.*매년/)).toBeVisible();
+
+  // 기념일 행 클릭 -> 수정 시트에서 제목 변경.
+  await page.getByRole("button", { name: "처음 만난 날 수정" }).click();
+  const editInput = page.getByPlaceholder("예: 생일");
+  await editInput.fill("우리 첫 만남");
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByText("우리 첫 만남")).toBeVisible();
+
+  // 설정 시트에서 내 이름 변경.
+  await page.getByRole("button", { name: "설정 열기" }).click();
+  await page.getByRole("button", { name: "이름 수정" }).click();
+  await page.getByLabel("내 이름").fill("서준이");
+  await page.getByRole("button", { name: "이름 저장" }).click();
+  await expect(page.getByRole("heading", { name: "서준이" })).toBeVisible();
+
+  await context.close();
+});
+
+test("기존 계정은 새 패치노트 팝업을 계정당 1회만 보고 다음 방문엔 뜨지 않는다", async ({
+  browser,
+  baseURL,
+}) => {
+  const [a, b] = await createPairedCouple(["민수", "하늘"], {
+    locale: "ko",
+    timezones: ["Asia/Seoul", "Asia/Seoul"],
+  });
+  userIds.push(a.userId, b.userId);
+  // 패치 발행(2026-12-13) 이전 가입한 기존 사용자 시뮬레이션.
+  await setUserCreatedAt(a.userId, "2026-10-01T00:00:00.000Z");
+
+  const context = await browser.newContext({ timezoneId: "Asia/Seoul", locale: "ko-KR" });
+  await context.addCookies([{ ...a.sessionCookie, url: baseURL! }]);
+  const page = await context.newPage();
+
+  await page.goto("/home");
+  const dialog = page.getByRole("dialog", { name: "함께가 새로워졌어요" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "확인" }).click();
+  await expect(dialog).toBeHidden();
+
+  // 같은 계정으로 새로고침해도 다시 뜨지 않는다.
+  await page.reload();
+  await expect(page.getByRole("region", { name: "지금 우리" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "함께가 새로워졌어요" })).toHaveCount(0);
+
+  await context.close();
+});

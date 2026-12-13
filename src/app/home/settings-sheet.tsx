@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { LogOut, MapPin } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Check, LogOut, MapPin, Pencil, Sparkles, X } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -14,8 +16,10 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { LEGAL_SLUGS } from "@/legal/slugs";
+import { LATEST_PATCH } from "@/lib/changelog";
 import { useTRPC } from "@/trpc/client";
 import { signOutAction } from "./actions";
 import { BillingSection } from "./billing-section";
@@ -24,6 +28,7 @@ import { GeofenceManager } from "./geofence-manager";
 import { LanguageSection } from "./language-section";
 import { useLocationSharing } from "./location-context";
 import { NotificationSection } from "./notification-section";
+import { PatchNotesDialog } from "./patch-notes-dialog";
 import { PersonAvatar } from "./person-avatar";
 import { displayName, usePartnerName, useSpace } from "./space-context";
 
@@ -33,7 +38,12 @@ import { displayName, usePartnerName, useSpace } from "./space-context";
 export function SettingsSheet() {
   const { summary } = useSpace();
   const { sharing, toggleSharing, togglePending } = useLocationSharing();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [patchNotesOpen, setPatchNotesOpen] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(summary.me.name ?? "");
+  const [savedName, setSavedName] = useState<string | null>(null);
   const tl = useTranslations("legal");
   const trpc = useTRPC();
   // 위치 제공 내역(위치정보법 §19) - 30일마다 알림으로도 보내지만 언제든 여기서 본다.
@@ -44,74 +54,164 @@ export function SettingsSheet() {
   });
   const t = useTranslations("settings");
   const tc = useTranslations("common");
-  const myName = displayName(summary.me, tc("me"));
+  const myName = savedName ?? displayName(summary.me, tc("me"));
   const partnerName = usePartnerName();
 
-  return (
-    <Drawer open={open} onOpenChange={setOpen}>
-      <DrawerTrigger aria-label={t("open")} className="rounded-full">
-        <PersonAvatar person={summary.me} who="me" fallback={tc("me")} />
-      </DrawerTrigger>
-      <DrawerContent>
-        <div className="overflow-y-auto">
-          <DrawerHeader className="flex-row items-center gap-3 pb-3">
-            <PersonAvatar person={summary.me} who="me" size={48} fallback={tc("me")} />
-            <div>
-              <DrawerTitle>{myName}</DrawerTitle>
-              <DrawerDescription>{t("together", { name: partnerName })}</DrawerDescription>
-            </div>
-          </DrawerHeader>
+  const setNameMutation = useMutation(
+    trpc.profile.setName.mutationOptions({
+      onSuccess: ({ name }) => {
+        setSavedName(name);
+        setEditingName(false);
+        toast(t("nameSaved"));
+        router.refresh();
+      },
+      onError: () => toast.error(t("nameFailed")),
+    }),
+  );
 
-          <div className="divide-muted flex flex-col divide-y">
-            <label className="flex items-center gap-3 py-3">
-              <MapPin className="text-dusk-ink size-5" />
-              <div className="flex-1">
-                <p className="text-foreground text-base font-medium">{t("locationSharing")}</p>
-                <p className="text-muted-foreground text-sm">
-                  {t("locationSharingSub", { name: partnerName })}
-                </p>
-                {sharing && provided.data ? (
-                  <p className="text-muted-foreground text-xs">
-                    {t("locationProvided", { name: partnerName, count: provided.data })}
-                  </p>
-                ) : null}
+  function startEditName() {
+    setNameDraft(savedName ?? summary.me.name ?? "");
+    setEditingName(true);
+  }
+
+  return (
+    <>
+      <Drawer
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setEditingName(false);
+        }}
+      >
+        <DrawerTrigger aria-label={t("open")} className="rounded-full">
+          <PersonAvatar person={summary.me} who="me" fallback={tc("me")} />
+        </DrawerTrigger>
+        <DrawerContent>
+          <div className="overflow-y-auto">
+            <DrawerHeader className="flex-row items-center gap-3 pb-3">
+              <PersonAvatar person={summary.me} who="me" size={48} fallback={tc("me")} />
+              <div className="min-w-0 flex-1">
+                {editingName ? (
+                  <form
+                    className="flex items-center gap-1.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!nameDraft.trim()) return;
+                      setNameMutation.mutate({ name: nameDraft.trim() });
+                    }}
+                  >
+                    <Input
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      maxLength={30}
+                      placeholder={t("namePlaceholder")}
+                      aria-label={t("nameLabel")}
+                      className="h-9 text-sm"
+                      autoFocus
+                    />
+                    <Button
+                      type="submit"
+                      size="icon-sm"
+                      aria-label={t("nameSave")}
+                      disabled={!nameDraft.trim() || setNameMutation.isPending}
+                    >
+                      <Check className="size-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("nameCancel")}
+                      onClick={() => setEditingName(false)}
+                    >
+                      <X className="size-4" />
+                    </Button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <DrawerTitle className="truncate">{myName}</DrawerTitle>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("editName")}
+                      className="text-muted-foreground shrink-0"
+                      onClick={startEditName}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                  </div>
+                )}
+                <DrawerDescription>{t("together", { name: partnerName })}</DrawerDescription>
               </div>
-              <Switch
-                checked={sharing}
-                disabled={togglePending}
-                onCheckedChange={() => void toggleSharing()}
-              />
-            </label>
-            <GeofenceManager />
-            <NotificationSection />
-            <LanguageSection />
-            <BillingSection />
-            <form action={signOutAction} className="py-2">
-              <Button type="submit" variant="ghost" className="text-destructive -mx-3.5">
-                <LogOut className="size-5" /> {t("signOut")}
-              </Button>
-            </form>
-            <div className="pb-2">
-              <DeleteAccountSection partnerName={summary.partner ? partnerName : undefined} />
-            </div>
-            {/* 정책 문서는 시트 맨 아래 조용한 링크로(설정성 정보, DESIGN.md §4). */}
-            <nav
-              aria-label={tl("others")}
-              className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 pt-3 pb-2 text-xs"
-            >
-              {LEGAL_SLUGS.map((slug) => (
-                <Link
-                  key={slug}
-                  href={`/legal/${slug}`}
-                  className="underline-offset-4 hover:underline"
+            </DrawerHeader>
+
+            <div className="divide-muted flex flex-col divide-y">
+              <label className="flex items-center gap-3 py-3">
+                <MapPin className="text-dusk-ink size-5" />
+                <div className="flex-1">
+                  <p className="text-foreground text-base font-medium">{t("locationSharing")}</p>
+                  <p className="text-muted-foreground text-sm">
+                    {t("locationSharingSub", { name: partnerName })}
+                  </p>
+                  {sharing && provided.data ? (
+                    <p className="text-muted-foreground text-xs">
+                      {t("locationProvided", { name: partnerName, count: provided.data })}
+                    </p>
+                  ) : null}
+                </div>
+                <Switch
+                  checked={sharing}
+                  disabled={togglePending}
+                  onCheckedChange={() => void toggleSharing()}
+                />
+              </label>
+              <GeofenceManager />
+              <NotificationSection />
+              <LanguageSection />
+              <BillingSection />
+              <div className="py-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="-mx-3.5 w-[calc(100%+1.75rem)] justify-start"
+                  onClick={() => {
+                    setOpen(false);
+                    setPatchNotesOpen(true);
+                  }}
                 >
-                  {tl(slug)}
-                </Link>
-              ))}
-            </nav>
+                  <Sparkles className="text-dusk-ink size-5" />
+                  <span>{t("whatsNew", { version: LATEST_PATCH.version })}</span>
+                </Button>
+              </div>
+              <form action={signOutAction} className="py-2">
+                <Button type="submit" variant="ghost" className="text-destructive -mx-3.5">
+                  <LogOut className="size-5" /> {t("signOut")}
+                </Button>
+              </form>
+              <div className="pb-2">
+                <DeleteAccountSection partnerName={summary.partner ? partnerName : undefined} />
+              </div>
+              {/* 정책 문서는 시트 맨 아래 조용한 링크로(설정성 정보, DESIGN.md §4). */}
+              <nav
+                aria-label={tl("others")}
+                className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 pt-3 pb-2 text-xs"
+              >
+                {LEGAL_SLUGS.map((slug) => (
+                  <Link
+                    key={slug}
+                    href={`/legal/${slug}`}
+                    className="underline-offset-4 hover:underline"
+                  >
+                    {tl(slug)}
+                  </Link>
+                ))}
+              </nav>
+            </div>
           </div>
-        </div>
-      </DrawerContent>
-    </Drawer>
+        </DrawerContent>
+      </Drawer>
+      <PatchNotesDialog open={patchNotesOpen} onOpenChange={setPatchNotesOpen} />
+    </>
   );
 }

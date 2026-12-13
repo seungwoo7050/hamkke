@@ -204,7 +204,13 @@
     "voicePause": "Pause voice message",
     "voicePlay": "Play voice message",
     "voicePosition": "Playback position",
-    "voiceMessage": "Voice message"
+    "voiceMessage": "Voice message",
+    "moreActions": "More actions",
+    "cancelRecording": "Cancel recording",
+    "recording": "Recording",
+    "newMessages": "New messages",
+    "viewPhoto": "View photo",
+    "viewVideo": "View video"
   },
   "memories": {
     "title": "Memories",
@@ -213,11 +219,14 @@
     "past": "Looking back",
     "loadMore": "Show more",
     "delete": "Delete {title}",
-    "add": "Add"
+    "edit": "Edit {title}",
+    "add": "Add",
+    "save": "Save"
   },
   "countdown": {
     "title": "Next time we meet",
     "addTitle": "Add a countdown",
+    "editTitle": "Edit countdown",
     "empty": "Pick the next day you'll meet and we'll count down to it here",
     "defaultTitle": "Next time we meet",
     "placeholder": "e.g. Next visit",
@@ -226,8 +235,10 @@
   "anniversary": {
     "title": "Anniversaries",
     "addTitle": "Add an anniversary",
+    "editTitle": "Edit anniversary",
     "empty": "Save days like when you first met, or birthdays",
     "everyYear": "{date} · every year",
+    "everyYearCount": "{date} · every year ({count})",
     "placeholder": "e.g. Birthday",
     "dateLabel": "Date",
     "recurring": "Repeats every year"
@@ -235,6 +246,7 @@
   "calendar": {
     "title": "Plans",
     "addTitle": "Add a plan",
+    "editTitle": "Edit plan",
     "empty": "Plan something, like a video-call date",
     "partnerTime": "{name}: {time}",
     "saveFailed": "Couldn't save the plan. Check the end time.",
@@ -279,18 +291,52 @@
     "videoTooLarge": "Videos can be up to {mb} MB, about a minute",
     "captionPlaceholder": "Add a caption (optional)",
     "uploading": "Uploading…",
-    "choose": "Choose a photo or video"
+    "choose": "Choose a photo or video",
+    "viewMode": "Photos & videos view",
+    "viewGallery": "Gallery",
+    "viewMap": "Map",
+    "viewMissing": "Missing info",
+    "viewMissingCount": "Missing info {count}",
+    "sortTakenAt": "Date taken",
+    "sortCreatedAt": "Recently added",
+    "mapEmpty": "No photos or videos with a location yet",
+    "fillMissingCta": "Fill in {count} missing items",
+    "missingEmpty": "All dates and locations are filled in",
+    "editTitle": "Edit photo or video info",
+    "viewOriginal": "View original",
+    "editMeta": "Edit date & location",
+    "addInfo": "Add info",
+    "missingDateBadge": "No date",
+    "missingLocationBadge": "No location",
+    "hasLocation": "Has location",
+    "editShort": "Edit",
+    "changeFile": "Choose another file",
+    "metaDetected": "Date and location were read from the file",
+    "metaPartial": "Some details were read. You can fill in the rest",
+    "metaNone": "No date or location found in the file. You can add them manually",
+    "takenDateLabel": "Date taken",
+    "clearDate": "Clear date",
+    "setTakenDate": "Pick date taken",
+    "placePlaceholder": "Place name (optional, e.g. Brooklyn Bridge)",
+    "locationSelected": "Location set ({coords})",
+    "pickLocation": "Pick location on map",
+    "uploadAction": "Upload",
+    "mapCount": "{count, plural, one {# geotagged moment} other {# geotagged moments}}",
+    "showRoute": "Show route",
+    "hideRoute": "Hide route"
   },
   "meetups": {
     "title": "Places we've been",
     "titleCount": "{count, plural, one {# place} other {# places}} we've been",
-    "addTitle": "Save where you are",
+    "addTitle": "Save a place",
+    "editTitle": "Edit place",
     "empty": "When you're together, save where you are and it'll show up on the map",
     "noGeo": "This browser can't get your location",
     "geoFailed": "Couldn't get your current location",
     "placeholder": "e.g. The café from our first date",
     "dateLabel": "The day",
     "saveHere": "Save this spot",
+    "saveSelected": "Save selected spot",
     "hiddenOlder": "{count, plural, one {# older place is} other {# older places are}} still kept. They'll show again with Premium",
     "hiddenOlderSoon": "{count, plural, one {# older place is} other {# older places are}} still kept. They'll show again with Premium, coming soon",
     "savedHidden": "Saved. The free plan only shows your latest places, so this one isn't in the list"
@@ -304,7 +350,15 @@
     "signOut": "Sign out",
     "language": "Language",
     "languageSub": "Only changes the app for you. {name} keeps theirs",
-    "languageFailed": "Couldn't change the language"
+    "languageFailed": "Couldn't change the language",
+    "editName": "Edit name",
+    "nameLabel": "Your name",
+    "namePlaceholder": "Name shown to your partner",
+    "nameSave": "Save name",
+    "nameCancel": "Cancel",
+    "nameSaved": "Name updated",
+    "nameFailed": "Couldn't update your name",
+    "whatsNew": "What's new · v{version}"
   },
   "notifications": {
     "title": "Notifications",
@@ -557,5 +611,51 @@
     "title": "We couldn't find this page",
     "description": "The link may have changed or been typed incorrectly.",
     "home": "Back to home"
+  },
+  "lightbox": {
+    "title": "Media viewer",
+    "close": "Close",
+    "edit": "Edit details",
+    "download": "Download original",
+    "delete": "Delete",
+    "prev": "Previous",
+    "next": "Next",
+    "photoAlt": "Full-size photo",
+    "noDate": "No date",
+    "noLocation": "No location"
+  },
+  "locationPicker": {
+    "tapHint": "Tap the map to pick a spot",
+    "useCurrent": "Current spot",
+    "clear": "Clear",
+    "noGeo": "This browser can't get your location",
+    "geoFailed": "Couldn't get your current location"
+  },
+  "changelog": {
+    "title": "What's new in Hamkke",
+    "subtitle": "A few improvements to chatting and keeping memories together",
+    "confirm": "Got it",
+    "items": {
+      "chat": {
+        "title": "Roomier auto-growing chat composer",
+        "desc": "Multi-line auto-grow input, a '+' action popover, voice cancel & timer, and full-screen chat media viewer."
+      },
+      "anniversary": {
+        "title": "Editable memories & quick year picker",
+        "desc": "Tap to edit anniversaries, countdowns, plans and places. Yearly anniversaries now show the starting year and milestone."
+      },
+      "moments": {
+        "title": "Photo & video metadata, map route & viewer",
+        "desc": "Auto-reads capture date & GPS, highlights missing details, keeps natural portrait ratios, and maps your journey."
+      },
+      "tabs": {
+        "title": "Instant tab switching",
+        "desc": "Switch between Us, Chat and Memories without full-screen loading flashes."
+      },
+      "profile": {
+        "title": "Editable display name & release notes",
+        "desc": "Change your display name right in Settings, and reopen What's New anytime."
+      }
+    }
   }
 }

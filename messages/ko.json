@@ -204,7 +204,13 @@
     "voicePause": "음성 메시지 일시정지",
     "voicePlay": "음성 메시지 재생",
     "voicePosition": "재생 위치",
-    "voiceMessage": "음성 메시지"
+    "voiceMessage": "음성 메시지",
+    "moreActions": "첨부 및 더보기",
+    "cancelRecording": "녹음 취소",
+    "recording": "녹음 중",
+    "newMessages": "새 메시지",
+    "viewPhoto": "사진 크게 보기",
+    "viewVideo": "영상 크게 보기"
   },
   "memories": {
     "title": "기억",
@@ -213,11 +219,14 @@
     "past": "지나온",
     "loadMore": "더 보기",
     "delete": "{title} 삭제",
-    "add": "추가"
+    "edit": "{title} 수정",
+    "add": "추가",
+    "save": "저장"
   },
   "countdown": {
     "title": "다음 만남",
     "addTitle": "카운트다운 추가",
+    "editTitle": "카운트다운 수정",
     "empty": "다음에 만나는 날을 정해두면 여기서 세어줄게요",
     "defaultTitle": "다음 만남",
     "placeholder": "예: 다음 만남",
@@ -226,8 +235,10 @@
   "anniversary": {
     "title": "기념일",
     "addTitle": "기념일 추가",
+    "editTitle": "기념일 수정",
     "empty": "처음 만난 날, 생일 같은 날을 적어두세요",
     "everyYear": "{date} · 매년",
+    "everyYearCount": "{date} · 매년 ({count})",
     "placeholder": "예: 생일",
     "dateLabel": "날짜",
     "recurring": "매년 반복"
@@ -235,6 +246,7 @@
   "calendar": {
     "title": "일정",
     "addTitle": "일정 추가",
+    "editTitle": "일정 수정",
     "empty": "영상통화 데이트 같은 약속을 잡아보세요",
     "partnerTime": "{name} {time}",
     "saveFailed": "일정 저장에 실패했어요(종료 시각을 확인해주세요)",
@@ -279,18 +291,52 @@
     "videoTooLarge": "{mb}MB 이하 영상만 올릴 수 있어요. 1분 남짓까지예요",
     "captionPlaceholder": "한 줄 남기기(선택)",
     "uploading": "올리는 중...",
-    "choose": "사진·영상 고르기"
+    "choose": "사진·영상 고르기",
+    "viewMode": "사진·영상 보기 방식",
+    "viewGallery": "갤러리",
+    "viewMap": "지도",
+    "viewMissing": "정보 미입력",
+    "viewMissingCount": "정보 미입력 {count}",
+    "sortTakenAt": "촬영일순",
+    "sortCreatedAt": "올린순",
+    "mapEmpty": "위치 정보가 담긴 사진·영상이 아직 없어요",
+    "fillMissingCta": "정보 미입력 {count}건 채우기",
+    "missingEmpty": "날짜와 위치가 모두 채워져 있어요",
+    "editTitle": "사진·영상 정보 수정",
+    "viewOriginal": "원본 보기",
+    "editMeta": "날짜·위치 수정",
+    "addInfo": "정보 입력",
+    "missingDateBadge": "날짜 없음",
+    "missingLocationBadge": "위치 없음",
+    "hasLocation": "위치 있음",
+    "editShort": "입력",
+    "changeFile": "다른 파일 고르기",
+    "metaDetected": "파일에서 촬영일과 위치를 자동으로 읽었어요",
+    "metaPartial": "일부 정보만 읽었어요. 비어 있는 항목을 채울 수 있어요",
+    "metaNone": "파일에 촬영일·위치 정보가 없어요. 직접 입력할 수 있어요",
+    "takenDateLabel": "찍은 날",
+    "clearDate": "날짜 지우기",
+    "setTakenDate": "찍은 날 직접 고르기",
+    "placePlaceholder": "장소 이름(선택 · 예: 성수동 카페)",
+    "locationSelected": "위치 선택됨 ({coords})",
+    "pickLocation": "지도에서 위치 고르기",
+    "uploadAction": "올리기",
+    "mapCount": "위치 기록 {count}건",
+    "showRoute": "동선 보기",
+    "hideRoute": "동선 숨기기"
   },
   "meetups": {
     "title": "함께한 곳",
     "titleCount": "함께한 곳 {count}곳",
-    "addTitle": "지금 있는 곳 기록하기",
+    "addTitle": "함께한 곳 기록하기",
+    "editTitle": "함께한 곳 수정",
     "empty": "만났을 때 지금 있는 곳을 남겨두면 지도에 쌓여요",
     "noGeo": "이 브라우저는 위치를 가져올 수 없어요",
     "geoFailed": "현재 위치를 가져오지 못했어요",
     "placeholder": "예: 첫 데이트 카페",
     "dateLabel": "만난 날",
     "saveHere": "지금 있는 곳으로 기록",
+    "saveSelected": "선택한 위치로 기록",
     "hiddenOlder": "더 오래된 {count}곳도 남아 있어요. 프리미엄에서 다시 보여요",
     "hiddenOlderSoon": "더 오래된 {count}곳도 남아 있어요. 곧 열릴 프리미엄에서 다시 보여요",
     "savedHidden": "기록했어요. 무료 플랜에선 최근 기록만 보여서 지금은 목록에 없어요"
@@ -304,7 +350,15 @@
     "signOut": "로그아웃",
     "language": "언어",
     "languageSub": "나에게만 바뀌어요. {name}의 화면은 그대로예요",
-    "languageFailed": "언어를 바꾸지 못했어요"
+    "languageFailed": "언어를 바꾸지 못했어요",
+    "editName": "이름 수정",
+    "nameLabel": "내 이름",
+    "namePlaceholder": "상대에게 보일 이름",
+    "nameSave": "이름 저장",
+    "nameCancel": "취소",
+    "nameSaved": "이름을 바꿨어요",
+    "nameFailed": "이름을 바꾸지 못했어요",
+    "whatsNew": "새 소식 · v{version}"
   },
   "notifications": {
     "title": "알림",
@@ -557,5 +611,51 @@
     "title": "찾으시는 화면이 없어요",
     "description": "주소가 바뀌었거나 잘못 입력된 것 같아요.",
     "home": "첫 화면으로"
+  },
+  "lightbox": {
+    "title": "미디어 원본 보기",
+    "close": "닫기",
+    "edit": "정보 수정",
+    "download": "원본 다운로드",
+    "delete": "삭제",
+    "prev": "이전",
+    "next": "다음",
+    "photoAlt": "원본 사진",
+    "noDate": "촬영일 미입력",
+    "noLocation": "위치 미입력"
+  },
+  "locationPicker": {
+    "tapHint": "지도를 눌러 위치를 고르세요",
+    "useCurrent": "현재 위치",
+    "clear": "지우기",
+    "noGeo": "이 브라우저는 위치를 가져올 수 없어요",
+    "geoFailed": "현재 위치를 가져오지 못했어요"
+  },
+  "changelog": {
+    "title": "함께가 새로워졌어요",
+    "subtitle": "더 편하게 기록하고 대화할 수 있게 다듬었어요",
+    "confirm": "확인",
+    "items": {
+      "chat": {
+        "title": "넓고 편안한 채팅 입력창",
+        "desc": "여러 줄로 자동 확장되는 입력창과 '+' 플로팅 메뉴, 녹음 취소·타이머, 채팅 사진·영상 원본 보기를 더했어요."
+      },
+      "anniversary": {
+        "title": "기념일·기억 수정과 빠른 연도 이동",
+        "desc": "기념일·카운트다운·일정·함께한 곳을 탭해서 수정할 수 있고, 매년 기념일에 시작 연도와 주년이 함께 보여요."
+      },
+      "moments": {
+        "title": "사진·영상 메타데이터, 지도·동선, 원본 보기",
+        "desc": "촬영일·위치를 자동 인식하고 누락된 정보도 쉽게 채울 수 있어요. 자연 비율 갤러리, 원본 뷰어, 미디어맵 동선까지 지원해요."
+      },
+      "tabs": {
+        "title": "깜빡임 없는 즉시 탭 전환",
+        "desc": "우리·대화·기억 탭을 오갈 때 전체 로딩 화면 없이 캐시에서 바로 전환돼요."
+      },
+      "profile": {
+        "title": "설정에서 내 이름 변경 & 새 소식",
+        "desc": "상대에게 보이는 내 애칭을 설정에서 바로 바꿀 수 있고, 업데이트 내역도 언제든 다시 볼 수 있어요."
+      }
+    }
   }
 }
