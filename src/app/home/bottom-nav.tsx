@@ -63,7 +63,7 @@ export function BottomNav() {
           <Link
             key={href}
             href={href}
-            prefetch={false}
+            prefetch
             aria-current={active ? "page" : undefined}
             aria-label={
               href === "/home/chat" && unread > 0
