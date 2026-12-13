@@ -66,6 +66,27 @@ describe("meetup 라우터 (통합)", () => {
     expect(pins[1].label).toBe("첫 만남 카페");
   });
 
+  it("만남 기록의 장소·좌표·날짜를 수정할 수 있다", async () => {
+    const caller = await callerFor(userAId);
+    const pin = await caller.meetup.create({
+      label: "첫 카페",
+      lat: 37.5,
+      lng: 127.0,
+      date: "2026-01-01",
+    });
+
+    const updated = await caller.meetup.update({
+      id: pin.id,
+      label: "성수동 카페",
+      lat: 37.5445,
+      lng: 127.056,
+      date: "2026-01-02",
+    });
+    expect(updated.label).toBe("성수동 카페");
+    expect(updated.lat).toBeCloseTo(37.5445, 4);
+    expect(updated.date.toISOString().slice(0, 10)).toBe("2026-01-02");
+  });
+
   it("삭제하면 목록에서 사라진다", async () => {
     const caller = await callerFor(userAId);
     const pin = await caller.meetup.create({

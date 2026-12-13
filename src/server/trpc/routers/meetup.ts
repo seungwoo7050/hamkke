@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { FREE_TIER_LIMITS, isPremiumSpace } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
@@ -5,6 +6,13 @@ import { router, spaceProcedure } from "../init";
 
 // 같은 날짜끼리도 순서가 정해져야 "최근 N곳"이 매번 같다.
 const PIN_ORDER = [{ date: "desc" as const }, { id: "desc" as const }];
+
+const meetupFields = z.object({
+  label: z.string().trim().min(1).max(50),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  date: z.coerce.date(),
+});
 
 export const meetupRouter = router({
   // 무료 티어는 "위치 히스토리(만남 지도) 무제한 보관"이 프리미엄 혜택이라 최근
@@ -26,30 +34,33 @@ export const meetupRouter = router({
 
   // 한도를 넘어도 막거나 지우지 않는다. 다만 지난 만남을 소급 기록하면 그 핀이
   // 보이는 최근 N곳 밖일 수 있어, 화면이 알려 줄 수 있게 보이는지를 함께 돌려준다.
-  create: spaceProcedure
-    .input(
-      z.object({
-        label: z.string().min(1).max(50),
-        lat: z.number().min(-90).max(90),
-        lng: z.number().min(-180).max(180),
-        date: z.coerce.date(),
-      }),
-    )
+  create: spaceProcedure.input(meetupFields).mutation(async ({ ctx, input }) => {
+    const pin = await prisma.meetupPin.create({ data: { spaceId: ctx.space.id, ...input } });
+
+    let visible = true;
+    if (!(await isPremiumSpace(ctx.space.id))) {
+      const shown = await prisma.meetupPin.findMany({
+        where: { spaceId: ctx.space.id },
+        orderBy: PIN_ORDER,
+        take: FREE_TIER_LIMITS.meetupPins,
+        select: { id: true },
+      });
+      visible = shown.some((p) => p.id === pin.id);
+    }
+
+    return { ...pin, visible };
+  }),
+
+  update: spaceProcedure
+    .input(meetupFields.extend({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      const pin = await prisma.meetupPin.create({ data: { spaceId: ctx.space.id, ...input } });
-
-      let visible = true;
-      if (!(await isPremiumSpace(ctx.space.id))) {
-        const shown = await prisma.meetupPin.findMany({
-          where: { spaceId: ctx.space.id },
-          orderBy: PIN_ORDER,
-          take: FREE_TIER_LIMITS.meetupPins,
-          select: { id: true },
-        });
-        visible = shown.some((p) => p.id === pin.id);
-      }
-
-      return { ...pin, visible };
+      const { id, ...data } = input;
+      const existing = await prisma.meetupPin.findFirst({
+        where: { id, spaceId: ctx.space.id },
+        select: { id: true },
+      });
+      if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+      return prisma.meetupPin.update({ where: { id: existing.id }, data });
     }),
 
   delete: spaceProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {

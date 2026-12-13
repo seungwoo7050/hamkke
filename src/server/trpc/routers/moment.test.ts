@@ -200,6 +200,100 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
     }
   });
 
+  it("촬영일 우선 정렬, 정보 미입력 필터, 메타데이터 수정, 미디어맵 동선 순서를 지원한다", async () => {
+    const caller = await callerFor(userAId);
+    // 업로드 순서(createdAt)와 촬영일(takenAt)이 다른 3개 행을 직접 시드한다.
+    const mOlderTaken = await prisma.moment.create({
+      data: {
+        spaceId,
+        uploaderId: userAId,
+        mediaUrl: `moments/${spaceId}/meta-1`,
+        caption: "도쿄 여행",
+        takenAt: new Date("2024-05-01T10:00:00Z"),
+        lat: 35.6762,
+        lng: 139.6503,
+        placeName: "도쿄",
+        width: 1080,
+        height: 1920,
+        createdAt: new Date("2026-10-03T00:00:00Z"),
+      },
+    });
+    const mNoMeta = await prisma.moment.create({
+      data: {
+        spaceId,
+        uploaderId: userAId,
+        mediaUrl: `moments/${spaceId}/meta-2`,
+        caption: "메타 없음",
+        createdAt: new Date("2026-10-02T00:00:00Z"),
+      },
+    });
+    const mNewerTaken = await prisma.moment.create({
+      data: {
+        spaceId,
+        uploaderId: userAId,
+        mediaUrl: `moments/${spaceId}/meta-3`,
+        caption: "서울 한강",
+        takenAt: new Date("2025-09-15T12:00:00Z"),
+        lat: 37.5665,
+        lng: 126.978,
+        placeName: "서울",
+        createdAt: new Date("2026-10-01T00:00:00Z"),
+      },
+    });
+
+    // 촬영일순(COALESCE(takenAt, createdAt) DESC): mNoMeta(2026-10-02) -> mNewerTaken(2025-09-15) -> mOlderTaken(2024-05-01)
+    const byTaken = await caller.moment.list({ sort: "takenAt", limit: 2 });
+    expect(byTaken.moments.map((m) => m.id)).toEqual([mNoMeta.id, mNewerTaken.id]);
+    expect(byTaken.missingMetaCount).toBe(1);
+    expect(byTaken.nextCursor).toBe(mNewerTaken.id);
+
+    const byTakenPage2 = await caller.moment.list({
+      sort: "takenAt",
+      limit: 2,
+      cursor: byTaken.nextCursor,
+    });
+    expect(byTakenPage2.moments.map((m) => m.id)).toEqual([mOlderTaken.id]);
+    expect(byTakenPage2.nextCursor).toBeUndefined();
+
+    // 올린순(createdAt DESC): mOlderTaken -> mNoMeta -> mNewerTaken
+    const byCreated = await caller.moment.list({ sort: "createdAt" });
+    expect(byCreated.moments.map((m) => m.id)).toEqual([
+      mOlderTaken.id,
+      mNoMeta.id,
+      mNewerTaken.id,
+    ]);
+
+    // 정보 미입력 필터
+    const missing = await caller.moment.list({ filter: "missingMeta" });
+    expect(missing.moments.map((m) => m.id)).toEqual([mNoMeta.id]);
+
+    // 미디어맵 동선 순서(촬영일 ASC): 도쿄(2024) -> 서울(2025)
+    const mapPoints = await caller.moment.mapPoints();
+    expect(mapPoints.map((m) => m.id)).toEqual([mOlderTaken.id, mNewerTaken.id]);
+
+    // 메타데이터 수정으로 mNoMeta의 촬영일·위치를 채우면 missingMetaCount가 0이 된다.
+    const updated = await caller.moment.update({
+      id: mNoMeta.id,
+      caption: "부산 바다",
+      takenAt: "2026-08-01T09:00:00Z",
+      lat: 35.1796,
+      lng: 129.0756,
+      placeName: "부산",
+    });
+    expect(updated.placeName).toBe("부산");
+    expect((await caller.moment.list({ filter: "missingMeta" })).missingMetaCount).toBe(0);
+    expect((await caller.moment.mapPoints()).map((m) => m.id)).toEqual([
+      mOlderTaken.id,
+      mNewerTaken.id,
+      mNoMeta.id,
+    ]);
+
+    // 위도만 보내고 경도를 빼면 BAD_REQUEST
+    await expect(
+      caller.moment.update({ id: mNoMeta.id, lat: 37.5, lng: null }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
   it("스페이스 멤버가 아니면 호출할 수 없다(spaceProcedure)", async () => {
     const outsider = await prisma.user.create({
       data: { email: `test-moment-b-${randomUUID()}@example.com` },

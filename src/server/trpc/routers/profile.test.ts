@@ -99,6 +99,26 @@ describe("profile 라우터 (통합)", () => {
     ).rejects.toThrow();
   });
 
+  it("setName으로 내 이름을 변경하고 공백 이름은 거절한다", async () => {
+    const caller = await callerFor(userAId);
+    const { name } = await caller.profile.setName({ name: "  서준이  " });
+    expect(name).toBe("서준이");
+
+    const stored = await prisma.user.findUniqueOrThrow({ where: { id: userAId } });
+    expect(stored.name).toBe("서준이");
+
+    await expect(caller.profile.setName({ name: "   " })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  });
+
+  it("markPatchSeen으로 계정 단위 패치노트 확인 버전을 저장한다", async () => {
+    const caller = await callerFor(userAId);
+    await caller.profile.markPatchSeen({ version: "2026.12.1" });
+    const stored = await prisma.user.findUniqueOrThrow({ where: { id: userAId } });
+    expect(stored.lastSeenPatchVersion).toBe("2026.12.1");
+  });
+
   it("setLocale은 내 언어만 바꾸고, 지원하지 않는 언어는 거절한다", async () => {
     const caller = await callerFor(userAId);
     await caller.profile.setLocale({ locale: "en" });

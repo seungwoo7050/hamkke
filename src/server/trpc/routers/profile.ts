@@ -5,6 +5,28 @@ import { isValidTimeZone, validTimeZoneOrNull } from "@/lib/timezone";
 import { protectedProcedure, router, spaceProcedure } from "../init";
 
 export const profileRouter = router({
+  // 상대에게 보이는 내 이름(애칭). 로그인만 하면 바꿀 수 있다.
+  setName: protectedProcedure
+    .input(z.object({ name: z.string().trim().min(1).max(30) }))
+    .mutation(async ({ ctx, input }) => {
+      await prisma.user.update({
+        where: { id: ctx.session.user.id },
+        data: { name: input.name },
+      });
+      return { name: input.name };
+    }),
+
+  // 계정 단위 패치노트 확인 기록 - 같은 버전은 기기를 바꿔도 다시 띄우지 않는다.
+  markPatchSeen: protectedProcedure
+    .input(z.object({ version: z.string().min(1).max(32) }))
+    .mutation(async ({ ctx, input }) => {
+      await prisma.user.update({
+        where: { id: ctx.session.user.id },
+        data: { lastSeenPatchVersion: input.version },
+      });
+      return { version: input.version };
+    }),
+
   // 브라우저가 감지한 IANA 타임존으로 동기화한다(시차 위젯용). 사용자가
   // 여행 등으로 위치를 옮기면 다음 로그인 때 자동으로 갱신된다.
   setTimezone: protectedProcedure

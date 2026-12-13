@@ -1,6 +1,13 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { router, spaceProcedure } from "../init";
+
+const anniversaryFields = z.object({
+  title: z.string().trim().min(1).max(100),
+  date: z.coerce.date(),
+  recurring: z.boolean().default(true),
+});
 
 export const anniversaryRouter = router({
   // "다가오는 순" 정렬은 recurring 여부에 따라 매년 달라지는 D-day라
@@ -10,16 +17,22 @@ export const anniversaryRouter = router({
   ),
 
   create: spaceProcedure
-    .input(
-      z.object({
-        title: z.string().min(1).max(100),
-        date: z.coerce.date(),
-        recurring: z.boolean().default(true),
-      }),
-    )
+    .input(anniversaryFields)
     .mutation(({ ctx, input }) =>
       prisma.anniversary.create({ data: { spaceId: ctx.space.id, ...input } }),
     ),
+
+  update: spaceProcedure
+    .input(anniversaryFields.extend({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...data } = input;
+      const existing = await prisma.anniversary.findFirst({
+        where: { id, spaceId: ctx.space.id },
+        select: { id: true },
+      });
+      if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+      return prisma.anniversary.update({ where: { id: existing.id }, data });
+    }),
 
   delete: spaceProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
     await prisma.anniversary.deleteMany({ where: { id: input.id, spaceId: ctx.space.id } });

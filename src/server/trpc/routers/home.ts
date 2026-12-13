@@ -16,6 +16,12 @@ const personSelect = {
   locationSharingEnabled: true,
 } as const;
 
+const meSelect = {
+  ...personSelect,
+  createdAt: true,
+  lastSeenPatchVersion: true,
+} as const;
+
 // 위치공유를 켠 쪽만 마지막 위치를 쓴다(ARCHITECTURE.md §5 옵트인 원칙,
 // weather.forSpace와 동일한 규칙).
 async function latestPing(userId: string, sharing: boolean) {
@@ -36,7 +42,7 @@ export const homeRouter = router({
   summary: spaceProcedure.query(async ({ ctx }) => {
     const myId = ctx.session.user.id;
     const [me, partner, lastTouch, unreadCount, flights] = await Promise.all([
-      prisma.user.findUniqueOrThrow({ where: { id: myId }, select: personSelect }),
+      prisma.user.findUniqueOrThrow({ where: { id: myId }, select: meSelect }),
       prisma.user.findFirst({
         where: { spaceId: ctx.space.id, id: { not: myId } },
         select: personSelect,

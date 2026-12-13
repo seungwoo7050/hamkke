@@ -78,6 +78,35 @@ describe("calendar 라우터 (통합)", () => {
     ).rejects.toThrow();
   });
 
+  it("일정을 수정할 수 있고 종료 시각이 시작보다 빠르면 거부된다", async () => {
+    const caller = await callerFor(userAId);
+    const event = await caller.calendar.create({
+      title: "영상통화",
+      startAt: "2026-06-01T10:00:00Z",
+      endAt: "2026-06-01T11:00:00Z",
+      timezone: "Asia/Seoul",
+    });
+
+    const updated = await caller.calendar.update({
+      id: event.id,
+      title: "저녁 영상통화",
+      startAt: "2026-06-01T12:00:00Z",
+      endAt: "2026-06-01T13:30:00Z",
+      timezone: "Asia/Seoul",
+    });
+    expect(updated.title).toBe("저녁 영상통화");
+
+    await expect(
+      caller.calendar.update({
+        id: event.id,
+        title: "역전",
+        startAt: "2026-06-01T14:00:00Z",
+        endAt: "2026-06-01T13:00:00Z",
+        timezone: "Asia/Seoul",
+      }),
+    ).rejects.toThrow();
+  });
+
   it("삭제하면 목록에서 사라진다", async () => {
     const caller = await callerFor(userAId);
     const event = await caller.calendar.create({

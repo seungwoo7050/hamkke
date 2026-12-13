@@ -68,6 +68,49 @@ describe("anniversary 라우터 (통합)", () => {
     expect(created.recurring).toBe(false);
   });
 
+  it("기념일을 수정할 수 있고, 다른 스페이스의 기념일은 수정할 수 없다", async () => {
+    const caller = await callerFor(userAId);
+    const created = await caller.anniversary.create({
+      title: "처음 만난 날",
+      date: "2020-05-01",
+      recurring: true,
+    });
+
+    const updated = await caller.anniversary.update({
+      id: created.id,
+      title: "우리 1일",
+      date: "2020-05-02",
+      recurring: false,
+    });
+    expect(updated.title).toBe("우리 1일");
+    expect(updated.date.toISOString().slice(0, 10)).toBe("2020-05-02");
+    expect(updated.recurring).toBe(false);
+
+    const otherSpace = await prisma.space.create({
+      data: {
+        status: "active",
+        inviteCode: randomUUID().slice(0, 6).toUpperCase(),
+        inviteCodeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    const otherUser = await prisma.user.create({
+      data: { email: `test-anniversary-other-${randomUUID()}@example.com`, spaceId: otherSpace.id },
+    });
+    try {
+      await expect(
+        (await callerFor(otherUser.id)).anniversary.update({
+          id: created.id,
+          title: "가로채기",
+          date: "2020-05-02",
+          recurring: true,
+        }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      await prisma.user.delete({ where: { id: otherUser.id } });
+      await prisma.space.delete({ where: { id: otherSpace.id } });
+    }
+  });
+
   it("삭제하면 목록에서 사라진다", async () => {
     const caller = await callerFor(userAId);
     const created = await caller.anniversary.create({ title: "삭제 예정", date: "2026-01-01" });

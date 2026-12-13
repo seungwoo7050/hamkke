@@ -70,7 +70,9 @@ model User {
   /// 기기 언어(브라우저가 동기화한 지원 언어 중 하나). locale을 고르지 않은 사람의
   /// 푸시·서버 문구를 화면과 같은 언어로 만들 때 쓴다 - 화면은 요청마다 Accept-Language로
   /// 정하지만 푸시는 요청 밖에서 만들어져 기기 언어를 따로 알아 둬야 한다.
-  deviceLocale           String?
+  deviceLocale         String?
+  /// 계정 단위로 마지막 확인한 패치노트 버전. 같은 버전은 기기를 바꿔도 다시 띄우지 않는다.
+  lastSeenPatchVersion String?
 
   spaceId String?
   space   Space?  @relation(fields: [spaceId], references: [id])
@@ -291,20 +293,29 @@ enum MediaKind {
 }
 
 model Moment {
-  id         String    @id @default(cuid())
-  spaceId    String
-  uploaderId String
-  mediaUrl   String
-  mediaKind  MediaKind @default(image)
+  id          String    @id @default(cuid())
+  spaceId     String
+  uploaderId  String
+  mediaUrl    String
+  mediaKind   MediaKind @default(image)
   // R2 파일 크기(바이트) - 스페이스 저장 용량 상한 계산용.
-  mediaSize  Int?
-  caption    String?
-  createdAt  DateTime  @default(now())
+  mediaSize   Int?
+  caption     String?
+  // EXIF/MP4 메타데이터 또는 사용자가 직접 보완한 촬영 시각·위치·원본 비율.
+  takenAt     DateTime?
+  lat         Float?
+  lng         Float?
+  placeName   String?
+  width       Int?
+  height      Int?
+  durationSec Int?
+  createdAt   DateTime  @default(now())
 
   space    Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   uploader User  @relation(fields: [uploaderId], references: [id])
 
   @@index([spaceId, createdAt])
+  @@index([spaceId, takenAt])
 }
 
 // 기념일 트래커(PRD.md §3.4). recurring이 true면 매년 같은 월/일에 반복되는

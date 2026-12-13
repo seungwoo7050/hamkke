@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { Prisma, type Moment as MomentRow } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { type Db, FREE_TIER_LIMITS, isPremiumOpen, isPremiumSpace } from "@/lib/plan";
 import { createDownloadUrl, createUploadUrl, deleteUpload, promoteUpload } from "@/lib/r2";
@@ -13,6 +14,35 @@ import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
 
 const ALLOWED_TYPES = [...IMAGE_TYPES, ...VIDEO_TYPES] as const;
+
+const momentMetaFields = {
+  takenAt: z.coerce.date().nullish(),
+  lat: z.number().min(-90).max(90).nullish(),
+  lng: z.number().min(-180).max(180).nullish(),
+  placeName: z.string().trim().max(100).nullish(),
+};
+
+const latLngPaired = (v: { lat?: number | null; lng?: number | null }) =>
+  (v.lat == null) === (v.lng == null);
+
+const createMomentInput = z
+  .object({
+    key: z.string().min(1),
+    caption: z.string().trim().max(300).optional(),
+    ...momentMetaFields,
+    width: z.number().int().positive().max(20_000).nullish(),
+    height: z.number().int().positive().max(20_000).nullish(),
+    durationSec: z.number().int().min(0).max(36_000).nullish(),
+  })
+  .refine(latLngPaired, { message: "위도와 경도는 함께 입력해야 해요", path: ["lat"] });
+
+const updateMomentInput = z
+  .object({
+    id: z.string(),
+    caption: z.string().trim().max(300).nullish(),
+    ...momentMetaFields,
+  })
+  .refine(latLngPaired, { message: "위도와 경도는 함께 입력해야 해요", path: ["lat"] });
 
 // 무료 티어 사진 개수 한도. 업로드 주소 발급과 등록 두 곳에서 본다 - 발급 때만
 // 보면 주소만 여러 개 받아 두고 나중에 한꺼번에 등록하는 식으로 넘길 수 있다.
@@ -34,6 +64,12 @@ async function assertMomentQuota(
       ),
     });
   }
+}
+
+async function withDownloadUrls(rows: MomentRow[]) {
+  return Promise.all(
+    rows.map(async (row) => ({ ...row, mediaUrl: await createDownloadUrl(row.mediaUrl) })),
+  );
 }
 
 export const momentRouter = router({
@@ -64,70 +100,167 @@ export const momentRouter = router({
       return { uploadUrl, key };
     }),
 
-  create: spaceProcedure
-    .input(z.object({ key: z.string().min(1), caption: z.string().max(300).optional() }))
-    .mutation(async ({ ctx, input }) => {
-      const moment = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
-        await assertMomentQuota(ctx.space.id, ctx.locale, tx);
-        const { size, contentType, finalKey } = await verifyUpload(input.key, {
-          folder: "moments",
-          spaceId: ctx.space.id,
-          allowedTypes: ALLOWED_TYPES,
-          locale: ctx.locale,
-        });
-        await assertStorageAvailable(ctx.space.id, size, ctx.locale, tx);
-        // 신고한 형식이 아니라 실제로 올라간 형식으로 정한다 - verifyUpload가 허용
-        // 목록 안인 것을 확인했으므로 null이 아니다.
-        const mediaKind = mediaKindOf(contentType)!;
-        await promoteUpload(input.key, finalKey);
-
-        return tx.moment.create({
-          data: {
-            spaceId: ctx.space.id,
-            uploaderId: ctx.session.user.id,
-            mediaUrl: finalKey,
-            mediaKind,
-            mediaSize: size,
-            caption: input.caption,
-          },
-        });
+  create: spaceProcedure.input(createMomentInput).mutation(async ({ ctx, input }) => {
+    const moment = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
+      await assertMomentQuota(ctx.space.id, ctx.locale, tx);
+      const { size, contentType, finalKey } = await verifyUpload(input.key, {
+        folder: "moments",
+        spaceId: ctx.space.id,
+        allowedTypes: ALLOWED_TYPES,
+        locale: ctx.locale,
       });
-      return { ...moment, mediaUrl: await createDownloadUrl(moment.mediaUrl) };
-    }),
+      await assertStorageAvailable(ctx.space.id, size, ctx.locale, tx);
+      // 신고한 형식이 아니라 실제로 올라간 형식으로 정한다 - verifyUpload가 허용
+      // 목록 안인 것을 확인했으므로 null이 아니다.
+      const mediaKind = mediaKindOf(contentType)!;
+      await promoteUpload(input.key, finalKey);
+
+      return tx.moment.create({
+        data: {
+          spaceId: ctx.space.id,
+          uploaderId: ctx.session.user.id,
+          mediaUrl: finalKey,
+          mediaKind,
+          mediaSize: size,
+          caption: input.caption || null,
+          takenAt: input.takenAt ?? null,
+          lat: input.lat ?? null,
+          lng: input.lng ?? null,
+          placeName: input.placeName || null,
+          width: input.width ?? null,
+          height: input.height ?? null,
+          durationSec: input.durationSec ?? null,
+        },
+      });
+    });
+    return { ...moment, mediaUrl: await createDownloadUrl(moment.mediaUrl) };
+  }),
+
+  // 같은 스페이스의 두 사람 모두 추억 메타데이터(촬영일·위치·캡션)를 보완할 수 있다.
+  // 삭제는 여전히 올린 사람 본인만 허용한다.
+  update: spaceProcedure.input(updateMomentInput).mutation(async ({ ctx, input }) => {
+    const existing = await prisma.moment.findFirst({
+      where: { id: input.id, spaceId: ctx.space.id },
+      select: { id: true },
+    });
+    if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+
+    const data: Prisma.MomentUpdateInput = {};
+    if (input.caption !== undefined) data.caption = input.caption || null;
+    if (input.takenAt !== undefined) data.takenAt = input.takenAt;
+    if (input.lat !== undefined || input.lng !== undefined) {
+      data.lat = input.lat ?? null;
+      data.lng = input.lng ?? null;
+    }
+    if (input.placeName !== undefined) data.placeName = input.placeName || null;
+
+    const updated = await prisma.moment.update({ where: { id: existing.id }, data });
+    return { ...updated, mediaUrl: await createDownloadUrl(updated.mediaUrl) };
+  }),
 
   list: spaceProcedure
     .input(
       z.object({
         cursor: z.string().nullish(),
         limit: z.number().min(1).max(50).default(20),
+        sort: z.enum(["takenAt", "createdAt"]).default("takenAt"),
+        filter: z.enum(["all", "missingMeta", "withLocation"]).default("all"),
       }),
     )
     .query(async ({ ctx, input }) => {
-      const rows = await prisma.moment.findMany({
-        where: { spaceId: ctx.space.id },
-        // createdAt이 같은 밀리초에 여러 개 생성되면 커서 페이지네이션이
-        // 불안정해지므로 id(cuid, 생성 순 오름차순)를 tie-breaker로 둔다.
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: input.limit + 1,
-        ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+      const missingMetaCountPromise = prisma.moment.count({
+        where: {
+          spaceId: ctx.space.id,
+          OR: [{ takenAt: null }, { lat: null }, { lng: null }],
+        },
       });
 
+      let rows: MomentRow[];
+
+      if (input.sort === "createdAt") {
+        const where: Prisma.MomentWhereInput = {
+          spaceId: ctx.space.id,
+          ...(input.filter === "missingMeta"
+            ? { OR: [{ takenAt: null }, { lat: null }, { lng: null }] }
+            : input.filter === "withLocation"
+              ? { lat: { not: null }, lng: { not: null } }
+              : {}),
+        };
+        rows = await prisma.moment.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: input.limit + 1,
+          ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+        });
+      } else {
+        // 촬영일 우선 정렬(COALESCE("takenAt", "createdAt") DESC, "id" DESC) + keyset 커서.
+        let cursorClause = Prisma.empty;
+        if (input.cursor) {
+          const cursorRow = await prisma.moment.findFirst({
+            where: { id: input.cursor, spaceId: ctx.space.id },
+            select: { id: true, takenAt: true, createdAt: true },
+          });
+          if (cursorRow) {
+            const sortDate = cursorRow.takenAt ?? cursorRow.createdAt;
+            cursorClause = Prisma.sql`
+              AND (
+                COALESCE("takenAt", "createdAt") < ${sortDate}
+                OR (COALESCE("takenAt", "createdAt") = ${sortDate} AND "id" < ${cursorRow.id})
+              )
+            `;
+          }
+        }
+
+        const filterClause =
+          input.filter === "missingMeta"
+            ? Prisma.sql`AND ("takenAt" IS NULL OR "lat" IS NULL OR "lng" IS NULL)`
+            : input.filter === "withLocation"
+              ? Prisma.sql`AND ("lat" IS NOT NULL AND "lng" IS NOT NULL)`
+              : Prisma.empty;
+
+        rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
+          SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
+                 "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
+                 "durationSec", "createdAt"
+          FROM "Moment"
+          WHERE "spaceId" = ${ctx.space.id}
+          ${filterClause}
+          ${cursorClause}
+          ORDER BY COALESCE("takenAt", "createdAt") DESC, "id" DESC
+          LIMIT ${input.limit + 1}
+        `);
+      }
+
       // take(limit+1)개를 가져와 초과분이 있으면 그건 버리고, "마지막으로
-      // 반환하는 항목"의 id를 다음 cursor로 쓴다. 초과분(아직 안 보여준
-      // 다음 페이지의 첫 항목)의 id를 cursor로 쓰면 skip:1이 그 항목 자체를
-      // 건너뛰어버려서 페이지마다 1개씩 유실된다.
+      // 반환하는 항목"의 id를 다음 cursor로 쓴다.
       let nextCursor: string | undefined;
       if (rows.length > input.limit) {
         rows.pop();
         nextCursor = rows[rows.length - 1]?.id;
       }
 
-      const moments = await Promise.all(
-        rows.map(async (row) => ({ ...row, mediaUrl: await createDownloadUrl(row.mediaUrl) })),
-      );
+      const [moments, missingMetaCount] = await Promise.all([
+        withDownloadUrls(rows),
+        missingMetaCountPromise,
+      ]);
 
-      return { moments, nextCursor };
+      return { moments, nextCursor, missingMetaCount };
     }),
+
+  // 미디어맵 및 촬영일 순 동선 표시용 - 위치가 기록된 항목 전체를 시간 오름차순으로 돌려준다.
+  mapPoints: spaceProcedure.query(async ({ ctx }) => {
+    const rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
+      SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
+             "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
+             "durationSec", "createdAt"
+      FROM "Moment"
+      WHERE "spaceId" = ${ctx.space.id}
+        AND "lat" IS NOT NULL
+        AND "lng" IS NOT NULL
+      ORDER BY COALESCE("takenAt", "createdAt") ASC, "id" ASC
+    `);
+    return withDownloadUrls(rows);
+  }),
 
   // R2 파일을 먼저 지운다 - 행만 지우면 파일은 계속 요금이 나가고, 지우고 다시
   // 올리는 식으로 한도도 넘길 수 있었다. R2 삭제가 실패하면 행이 남아 다시 지울 수 있다.
