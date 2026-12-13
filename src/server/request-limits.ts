@@ -31,6 +31,11 @@ export const REQUEST_LIMITS = {
     { max: 5, windowMs: 10 * MINUTE },
     { max: 20, windowMs: DAY },
   ],
+  // 장소 검색은 외부 Nominatim 정책(과도한 호출 금지)을 지키면서 사용자 검색은 넉넉히 허용한다.
+  placeSearch: [
+    { max: 30, windowMs: MINUTE },
+    { max: 300, windowMs: DAY },
+  ],
 } as const;
 
 export const chatMessageCheck = (userId: string): Check[] => [
@@ -58,4 +63,8 @@ export const anyMutationCheck = (userId: string): Check[] => [
 
 export const demoStartCheck = (ip: string): Check[] => [
   { bucket: "demo.start", subject: ip, limits: REQUEST_LIMITS.demoStart },
+];
+
+export const placeSearchCheck = (userId: string): Check[] => [
+  { bucket: "location.searchPlaces", subject: userId, limits: REQUEST_LIMITS.placeSearch },
 ];

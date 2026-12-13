@@ -74,6 +74,43 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await page.getByLabel("내 이름").fill("서준이");
   await page.getByRole("button", { name: "이름 저장" }).click();
   await expect(page.getByRole("heading", { name: "서준이" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 함께한 곳 시트에서 장소 검색 -> 결과 선택 시 이름 자동 채움·좌표 선택·드래그 보호·저장 확인.
+  await page.route("**/api/trpc/location.searchPlaces*", async (route) => {
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const payload = {
+      result: {
+        data: {
+          json: [
+            {
+              id: "osm-1",
+              name: "브루클린 브리지",
+              displayName: "브루클린 브리지, 뉴욕, 미국",
+              lat: 40.706086,
+              lng: -73.996864,
+            },
+          ],
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+
+  await page.getByRole("tab", { name: "지나온" }).click();
+  await page.getByRole("button", { name: "함께한 곳 기록하기" }).click();
+  await expect(page.locator("[data-vaul-no-drag] .hamkke-map")).toBeVisible();
+  await expect(page.locator("[data-vaul-no-drag] .leaflet-control-zoom")).toBeVisible();
+  await page.getByPlaceholder("장소·주소 검색 (예: 성수역, 브루클린 브리지)").fill("브루클린");
+  await page.getByRole("button", { name: "장소 검색" }).click();
+  await page.getByRole("button", { name: /브루클린 브리지/ }).click();
+  await expect(page.getByPlaceholder("예: 첫 데이트 카페")).toHaveValue("브루클린 브리지");
+  await page.getByRole("button", { name: "선택한 위치로 기록" }).click();
+  await expect(page.getByText("브루클린 브리지")).toBeVisible();
 
   await context.close();
 });

@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { distanceKm } from "@/lib/geo";
+import { searchPlaces } from "@/lib/geocoding";
 import { nextGeofenceState } from "@/lib/geofence";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
@@ -8,14 +9,18 @@ import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { router, spaceProcedure } from "../init";
 import type { TRPCContext } from "../context";
 import { translator } from "@/i18n/server";
-import { consume } from "@/server/rate-limit";
+import { consume, consumeOrThrow } from "@/server/rate-limit";
 import {
   deleteLocationProvisions,
   LOCATION_NOTICE_PERIOD_MS,
   provisionSummary,
   recordLocationProvision,
 } from "@/server/location-provision";
-import { LOCATION_PING_RETENTION_MS, locationSendCheck } from "@/server/request-limits";
+import {
+  LOCATION_PING_RETENTION_MS,
+  locationSendCheck,
+  placeSearchCheck,
+} from "@/server/request-limits";
 import { reportError } from "@/lib/report-error";
 
 type SpaceCtx = { space: { id: string }; session: NonNullable<TRPCContext["session"]> };
@@ -186,4 +191,20 @@ export const locationRouter = router({
 
     return { sharing: partner.locationSharingEnabled, location };
   }),
+
+  // 지도 피커에서 장소명·주소를 검색한다(OpenStreetMap Nominatim 프록시).
+  searchPlaces: spaceProcedure
+    .input(z.object({ query: z.string().trim().min(2).max(100) }))
+    .query(async ({ ctx, input }) => {
+      await consumeOrThrow(placeSearchCheck(ctx.session.user.id), ctx.locale);
+      try {
+        return await searchPlaces(input.query, { locale: ctx.locale });
+      } catch (err) {
+        reportError("location.searchPlaces")(err);
+        throw new TRPCError({
+          code: "BAD_GATEWAY",
+          message: translator(ctx.locale)("errors.placeSearchFailed"),
+        });
+      }
+    }),
 });

@@ -34,6 +34,7 @@ import { putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
 import { IMAGE_TYPES, VIDEO_TYPES } from "@/lib/upload-limits";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC } from "@/trpc/client";
+import { useLocationSharing } from "./location-context";
 import { EmptyRow, LoadingRow, LoadMore, Section } from "./memories/section";
 import { usePartnerName, useSpace } from "./space-context";
 import { UpgradeHint } from "./upgrade-hint";
@@ -539,6 +540,7 @@ function MomentTile({
 function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () => void }) {
   const trpc = useTRPC();
   const t = useTranslations("moments");
+  const { me } = useLocationSharing();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -775,7 +777,14 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                   })
                 : t("pickLocation")}
             </Button>
-            {showMapPicker && <LocationPickerMap value={point} onChange={setPoint} />}
+            {showMapPicker && (
+              <LocationPickerMap
+                value={point}
+                onChange={setPoint}
+                initialCenter={me}
+                onSelectPlaceName={(name) => setPlaceName((prev) => (prev.trim() ? prev : name))}
+              />
+            )}
           </div>
 
           <Button type="button" size="lg" disabled={uploading} onClick={() => void handleUpload()}>
@@ -799,6 +808,7 @@ function MomentEditForm({
   const trpc = useTRPC();
   const t = useTranslations("moments");
   const tm = useTranslations("memories");
+  const { me } = useLocationSharing();
 
   const [caption, setCaption] = useState(moment.caption ?? "");
   const [takenDate, setTakenDate] = useState(() =>
@@ -875,7 +885,12 @@ function MomentEditForm({
         placeholder={t("placePlaceholder")}
       />
 
-      <LocationPickerMap value={point} onChange={setPoint} />
+      <LocationPickerMap
+        value={point}
+        onChange={setPoint}
+        initialCenter={me}
+        onSelectPlaceName={(name) => setPlaceName((prev) => (prev.trim() ? prev : name))}
+      />
 
       <Button type="submit" size="lg" disabled={updateMutation.isPending}>
         {tm("save")}

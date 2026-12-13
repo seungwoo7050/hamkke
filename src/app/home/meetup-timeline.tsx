@@ -16,6 +16,7 @@ import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC } from "@/trpc/client";
+import { useLocationSharing } from "./location-context";
 import { EmptyRow, LoadingRow, Row, Section } from "./memories/section";
 import { UpgradeHint } from "./upgrade-hint";
 
@@ -143,6 +144,7 @@ function MeetupForm({
   const trpc = useTRPC();
   const t = useTranslations("meetups");
   const tm = useTranslations("memories");
+  const { me } = useLocationSharing();
   const [label, setLabel] = useState(initial?.label ?? "");
   const [date, setDate] = useState(() => (initial ? ymdToValue(initial.date) : localTodayValue()));
   const [point, setPoint] = useState<LatLngPoint | null>(
@@ -213,7 +215,13 @@ function MeetupForm({
         placeholder={t("placeholder")}
       />
       <DateField label={t("dateLabel")} value={date} onChange={setDate} alwaysShowYear />
-      <LocationPickerMap value={point} onChange={setPoint} allowClear={!initial} />
+      <LocationPickerMap
+        value={point}
+        onChange={setPoint}
+        initialCenter={me}
+        onSelectPlaceName={(name) => setLabel((prev) => (prev.trim() ? prev : name))}
+        allowClear={!initial}
+      />
       <Button type="button" size="lg" onClick={handleSave} disabled={!label.trim() || pending}>
         <MapPin className="size-5" />{" "}
         {initial ? tm("save") : point ? t("saveSelected") : t("saveHere")}

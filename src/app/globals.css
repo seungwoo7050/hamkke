@@ -335,6 +335,24 @@
   color: var(--popover-foreground);
   box-shadow: var(--shadow-soft);
 }
+.hamkke-map.leaflet-container .leaflet-control-zoom {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+.hamkke-map.leaflet-container .leaflet-control-zoom a {
+  background: var(--background);
+  color: var(--foreground);
+  border-bottom-color: var(--border);
+  width: 28px;
+  height: 28px;
+  line-height: 26px;
+}
+.hamkke-map.leaflet-container .leaflet-control-zoom a:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
 @media (prefers-color-scheme: dark) {
   .hamkke-map .leaflet-tile-pane {
     filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.5);

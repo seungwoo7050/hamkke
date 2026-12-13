@@ -50,11 +50,21 @@ describe("geofence 라우터 (통합)", () => {
     const created = await caller.geofence.create({ label: "집", lat: 37.5, lng: 127.0 });
     expect(created.label).toBe("집");
     expect(created.radiusM).toBe(200);
+    expect(created.isInside).toBe(true);
+
+    const remote = await caller.geofence.create({
+      label: "인천공항",
+      lat: 37.4602,
+      lng: 126.4407,
+      isInside: false,
+    });
+    expect(remote.isInside).toBe(false);
 
     const list = await caller.geofence.list();
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
 
     await caller.geofence.delete({ id: created.id });
+    await caller.geofence.delete({ id: remote.id });
     expect(await caller.geofence.list()).toHaveLength(0);
   });
 

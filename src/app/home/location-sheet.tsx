@@ -103,13 +103,13 @@ export function LocationSheet({ children }: { children: React.ReactNode }) {
         </DrawerHeader>
         {flying ? (
           <>
-            <div className="overflow-hidden rounded-lg">
+            <div data-vaul-no-drag className="overflow-hidden rounded-lg">
               <FlightMap from={flying.from} to={flying.to} progress={flightProgress(flying, now)} />
             </div>
             <p className="text-muted-foreground mt-3 text-sm">{t("estimateNote")}</p>
           </>
         ) : me || partnerPoint ? (
-          <div className="overflow-hidden rounded-lg">
+          <div data-vaul-no-drag className="overflow-hidden rounded-lg">
             <LocationMap me={me} partner={partnerPoint} />
           </div>
         ) : (

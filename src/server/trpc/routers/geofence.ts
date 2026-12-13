@@ -17,13 +17,14 @@ export const geofenceRouter = router({
         lat: z.number().min(-90).max(90),
         lng: z.number().min(-180).max(180),
         radiusM: z.number().int().min(50).max(5000).default(200),
+        // 현재 위치로 등록할 때는 이미 안에 있으므로 true(기본값), 지도·검색으로
+        // 떨어진 곳을 미리 등록할 때는 false를 넘겨 실제 도착 시 알림이 울리게 한다.
+        isInside: z.boolean().default(true),
       }),
     )
     .mutation(({ ctx, input }) =>
       prisma.geofence.create({
-        // 화면은 "현재 위치로 등록"으로만 만든다 - 만든 사람은 이미 그 안에 있다.
-        // false로 두면 다음 위치에서 곧바로 "도착" 알림이 간다.
-        data: { spaceId: ctx.space.id, userId: ctx.session.user.id, ...input, isInside: true },
+        data: { spaceId: ctx.space.id, userId: ctx.session.user.id, ...input },
       }),
     ),
 
