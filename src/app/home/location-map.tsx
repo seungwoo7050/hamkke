@@ -43,10 +43,9 @@ export function LocationMap({
       key={key}
       // react-leaflet은 center/zoom이 있으면 bounds를 무시하므로 둘 중 하나만 준다.
       {...(bounds ? { bounds } : { center: [center.lat, center.lng], zoom: hasAnyPoint ? 11 : 6 })}
-      scrollWheelZoom={false}
+      scrollWheelZoom
       className="hamkke-map h-64 w-full"
-      // 모바일은 두 손가락으로 확대한다 - 기본 +/− 버튼은 앱 크롬과 어긋나 뺐다(Find My처럼).
-      zoomControl={false}
+      zoomControl
       attributionControl={false}
       minZoom={1}
       worldCopyJump

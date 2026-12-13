@@ -158,6 +158,57 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await expect(page.getByText("1건 중 1건의 촬영일·위치를 채웠어요")).toBeVisible();
   await expect(scanBtn).toHaveCount(0);
 
+  // 사진·영상 지도 탭에서 줌 컨트롤 노출 및 원본 보기 Lightbox가 지도 위에 쌓이는지 검증.
+  await page.route("**/api/trpc/moment.mapPoints*", async (route) => {
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const svgDataUrl =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='120' height='120' fill='%23f2653a'/%3E%3C/svg%3E";
+    const payload = {
+      result: {
+        data: {
+          json: [
+            {
+              id: "moment-map-1",
+              mediaUrl: svgDataUrl,
+              mediaKind: "image",
+              caption: "남산 야경",
+              takenAt: "2026-05-01T12:00:00.000Z",
+              createdAt: "2026-05-01T12:00:00.000Z",
+              lat: 37.5512,
+              lng: 126.9882,
+              placeName: "남산타워",
+              uploaderId: a.userId,
+            },
+          ],
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+
+  await page.getByRole("tab", { name: "지도" }).click();
+  const mapEl = page.locator(".hamkke-map").first();
+  await expect(mapEl).toBeVisible();
+  await expect(mapEl.locator(".leaflet-control-zoom")).toBeVisible();
+  const box = await mapEl.boundingBox();
+  expect(box).not.toBeNull();
+
+  await page.getByRole("button", { name: "원본 보기" }).click();
+  await expect(page.getByRole("dialog", { name: "미디어 원본 보기" })).toBeVisible();
+  const lightboxOnTop = await page.evaluate(
+    ({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return Boolean(hit && hit.closest('[role="dialog"]'));
+    },
+    { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 },
+  );
+  expect(lightboxOnTop).toBe(true);
+  await page.keyboard.press("Escape");
+
   await context.close();
 });
 

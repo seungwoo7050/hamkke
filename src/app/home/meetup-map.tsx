@@ -26,10 +26,9 @@ export function MeetupMap({ pins }: { pins: Pin[] }) {
       key={key}
       center={center}
       zoom={pins.length > 0 ? 8 : 6}
-      scrollWheelZoom={false}
+      scrollWheelZoom
       className="hamkke-map h-48 w-full"
-      // 모바일은 두 손가락으로 확대한다 - 기본 +/− 버튼은 앱 크롬과 어긋나 뺐다(Find My처럼).
-      zoomControl={false}
+      zoomControl
       attributionControl={false}
       minZoom={1}
       worldCopyJump

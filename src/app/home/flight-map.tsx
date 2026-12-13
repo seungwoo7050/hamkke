@@ -58,9 +58,9 @@ export function FlightMap({ from, to, progress }: { from: LatLng; to: LatLng; pr
   return (
     <MapContainer
       bounds={bounds}
-      scrollWheelZoom={false}
+      scrollWheelZoom
       className="hamkke-map h-64 w-full"
-      zoomControl={false}
+      zoomControl
       attributionControl={false}
       minZoom={1}
     >

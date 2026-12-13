@@ -315,6 +315,10 @@
 .hamkke-map.leaflet-container {
   background: var(--muted);
   font-family: var(--font-sans);
+  /* Leaflet 내부 패인(z-index: 400~1000)이 Lightbox·Drawer(z-50) 위로 뚫고 나오지 않게 격리한다. */
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
 }
 /* leaflet.css의 .leaflet-container .leaflet-control-attribution(클래스 둘)과 명시도가
    같으면 지도 컴포넌트와 함께 나중에 로드되는 leaflet.css가 이겨 흰 배경이 남는다

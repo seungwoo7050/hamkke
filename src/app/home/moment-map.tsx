@@ -116,9 +116,9 @@ export function MomentMap({
                 center: [validPoints[0].lat, validPoints[0].lng] as [number, number],
                 zoom: 13,
               })}
-          scrollWheelZoom={false}
+          scrollWheelZoom
           className="hamkke-map h-72 w-full"
-          zoomControl={false}
+          zoomControl
           attributionControl={false}
           minZoom={1}
           worldCopyJump
