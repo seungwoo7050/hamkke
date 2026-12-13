@@ -323,7 +323,13 @@
     "uploadAction": "Upload",
     "mapCount": "{count, plural, one {# geotagged moment} other {# geotagged moments}}",
     "showRoute": "Show route",
-    "hideRoute": "Hide route"
+    "hideRoute": "Hide route",
+    "scanBannerDesc": "Read capture dates and locations once from your saved originals",
+    "scanAction": "Auto-read from originals ({count})",
+    "scanning": "Reading originals…",
+    "scanUpdated": "Filled details for {updated} of {scanned} items",
+    "scanNoneFound": "Checked {scanned} items, but no extra metadata was found in the originals",
+    "scanFailed": "Couldn't read metadata from the originals. Try again in a bit"
   },
   "meetups": {
     "title": "Places we've been",

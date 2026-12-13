@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractImageMetadataFromBytes,
   extractVideoBoxMetadata,
+  extractVideoMetadataFromSource,
   parseExifDate,
   parseExifFromBuffer,
+  parseImageDimensionsFromBytes,
   parseIso6709,
+  parseMp4MoovDetails,
   parseMp4MoovMetadata,
 } from "./media-metadata";
 
@@ -283,5 +287,120 @@ describe("media-metadata 파서", () => {
       lat: null,
       lng: null,
     });
+  });
+
+  it("PNG IHDR, JPEG SOF0(+EXIF 회전 6 스왑), WebP VP8X에서 픽셀 크기를 추출한다", () => {
+    // PNG IHDR (800 x 1200)
+    const ihdr = new Uint8Array(25);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 13, false);
+    ihdr.set(ascii("IHDR"), 4);
+    ihdrView.setUint32(8, 800, false);
+    ihdrView.setUint32(12, 1200, false);
+    const pngBytes = concat(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ihdr);
+    expect(parseImageDimensionsFromBytes(pngBytes)).toEqual({ width: 800, height: 1200 });
+
+    // JPEG: APP1(EXIF Orientation = 6, 90도 회전) + SOF0(4032 x 3024) -> 세로 3024 x 4032
+    const tiffOri = new Uint8Array(26);
+    const tView = new DataView(tiffOri.buffer);
+    tiffOri[0] = 0x49;
+    tiffOri[1] = 0x49;
+    tView.setUint16(2, 0x002a, true);
+    tView.setUint32(4, 8, true);
+    tView.setUint16(8, 1, true); // 1 IFD0 entry
+    tView.setUint16(10, 0x0112, true); // Orientation
+    tView.setUint16(12, 3, true); // SHORT
+    tView.setUint32(14, 1, true);
+    tView.setUint16(18, 6, true); // 90 deg CW
+    const app1Body = concat(ascii("Exif\0\0"), tiffOri);
+    const app1Hdr = new Uint8Array(4);
+    app1Hdr[0] = 0xff;
+    app1Hdr[1] = 0xe1;
+    new DataView(app1Hdr.buffer).setUint16(2, app1Body.length + 2, false);
+    const sof0 = new Uint8Array(11);
+    sof0[0] = 0xff;
+    sof0[1] = 0xc0;
+    const sofView = new DataView(sof0.buffer);
+    sofView.setUint16(2, 9, false);
+    sof0[4] = 8;
+    sofView.setUint16(5, 3024, false); // raw height
+    sofView.setUint16(7, 4032, false); // raw width
+    const jpegBytes = concat(
+      new Uint8Array([0xff, 0xd8]),
+      app1Hdr,
+      app1Body,
+      sof0,
+      new Uint8Array([0xff, 0xd9]),
+    );
+    expect(parseImageDimensionsFromBytes(jpegBytes)).toEqual({ width: 3024, height: 4032 });
+
+    // WebP VP8X (1080 x 1920)
+    const vp8x = new Uint8Array(30);
+    vp8x.set(ascii("RIFF"), 0);
+    new DataView(vp8x.buffer).setUint32(4, 22, true);
+    vp8x.set(ascii("WEBP"), 8);
+    vp8x.set(ascii("VP8X"), 12);
+    new DataView(vp8x.buffer).setUint32(16, 10, true);
+    const wMinus1 = 1080 - 1;
+    const hMinus1 = 1920 - 1;
+    vp8x[24] = wMinus1 & 0xff;
+    vp8x[25] = (wMinus1 >> 8) & 0xff;
+    vp8x[26] = (wMinus1 >> 16) & 0xff;
+    vp8x[27] = hMinus1 & 0xff;
+    vp8x[28] = (hMinus1 >> 8) & 0xff;
+    vp8x[29] = (hMinus1 >> 16) & 0xff;
+    expect(parseImageDimensionsFromBytes(vp8x)).toEqual({ width: 1080, height: 1920 });
+
+    const extracted = extractImageMetadataFromBytes(jpegBytes);
+    expect(extracted.width).toBe(3024);
+    expect(extracted.height).toBe(4032);
+  });
+
+  it("MP4/MOV moov에서 재생시간(mvhd)과 회전 보정 해상도(tkhd)를 SliceableSource 점프 읽기로 추출한다", async () => {
+    const unixSec = Math.floor(Date.UTC(2025, 9, 2, 11, 0, 0) / 1000);
+    const mvhd = new Uint8Array(24);
+    const mvhdView = new DataView(mvhd.buffer);
+    mvhdView.setUint32(4, unixSec + 2_082_844_800, false);
+    mvhdView.setUint32(12, 1000, false); // timescale = 1000
+    mvhdView.setUint32(16, 14_600, false); // 14.6s -> 15s
+
+    // tkhd v0 (84 bytes): 1920x1080 + 90도 회전 행렬 -> 세로 1080x1920
+    const tkhd = new Uint8Array(84);
+    const tkhdView = new DataView(tkhd.buffer);
+    tkhdView.setInt32(40, 0, false); // a = 0
+    tkhdView.setInt32(44, 0x00010000, false); // b = 1.0
+    tkhdView.setInt32(52, -0x00010000, false); // c = -1.0
+    tkhdView.setInt32(56, 0, false); // d = 0
+    tkhdView.setUint32(76, 1920 << 16, false);
+    tkhdView.setUint32(80, 1080 << 16, false);
+
+    const trak = makeBox("trak", makeBox("tkhd", tkhd));
+    const moov = makeBox("moov", concat(makeBox("mvhd", mvhd), trak));
+
+    const direct = parseMp4MoovDetails(moov);
+    expect(direct.durationSec).toBe(15);
+    expect(direct.width).toBe(1080);
+    expect(direct.height).toBe(1920);
+
+    const fileBytes = concat(
+      makeBox("ftyp", ascii("mp42\0\0\0\0")),
+      makeBox("mdat", new Uint8Array(32 * 1024)),
+      moov,
+    );
+    let totalBytesRead = 0;
+    const streamed = await extractVideoMetadataFromSource({
+      size: fileBytes.length,
+      readSlice: async (start, end) => {
+        const slice = fileBytes.subarray(start, end);
+        totalBytesRead += slice.length;
+        return slice;
+      },
+    });
+    expect(streamed.takenAt?.toISOString()).toBe("2025-10-02T11:00:00.000Z");
+    expect(streamed.durationSec).toBe(15);
+    expect(streamed.width).toBe(1080);
+    expect(streamed.height).toBe(1920);
+    // mdat(32KB)를 건너뛰고 헤더 + moov만 읽었는지 확인
+    expect(totalBytesRead).toBeLessThan(2048);
   });
 });

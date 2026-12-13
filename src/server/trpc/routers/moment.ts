@@ -6,7 +6,8 @@ import { type Db, FREE_TIER_LIMITS, isPremiumOpen, isPremiumSpace } from "@/lib/
 import { createDownloadUrl, createUploadUrl, deleteUpload, promoteUpload } from "@/lib/r2";
 import { IMAGE_TYPES, MAX_UPLOAD_BYTES, VIDEO_TYPES, mediaKindOf } from "@/lib/upload-limits";
 import { consumeOrThrow } from "@/server/rate-limit";
-import { uploadUrlCheck } from "@/server/request-limits";
+import { momentScanCheck, uploadUrlCheck } from "@/server/request-limits";
+import { scanSpaceMissingMoments } from "@/server/moment-backfill";
 import { assertStorageAvailable } from "@/server/storage-quota";
 import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
 import { assertNotDemoUser } from "@/server/demo";
@@ -130,6 +131,8 @@ export const momentRouter = router({
           width: input.width ?? null,
           height: input.height ?? null,
           durationSec: input.durationSec ?? null,
+          // 신규 업로드는 직전에 클라이언트에서 EXIF/MP4를 이미 읽었으므로 재스캔 대상에서 제외.
+          metadataScannedAt: new Date(),
         },
       });
     });
@@ -172,6 +175,13 @@ export const momentRouter = router({
         where: {
           spaceId: ctx.space.id,
           OR: [{ takenAt: null }, { lat: null }, { lng: null }],
+        },
+      });
+      const unscannedMissingCountPromise = prisma.moment.count({
+        where: {
+          spaceId: ctx.space.id,
+          metadataScannedAt: null,
+          OR: [{ takenAt: null }, { lat: null }, { lng: null }, { width: null }, { height: null }],
         },
       });
 
@@ -221,7 +231,7 @@ export const momentRouter = router({
         rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
           SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
                  "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
-                 "durationSec", "createdAt"
+                 "durationSec", "metadataScannedAt", "createdAt"
           FROM "Moment"
           WHERE "spaceId" = ${ctx.space.id}
           ${filterClause}
@@ -239,20 +249,28 @@ export const momentRouter = router({
         nextCursor = rows[rows.length - 1]?.id;
       }
 
-      const [moments, missingMetaCount] = await Promise.all([
+      const [moments, missingMetaCount, unscannedMissingCount] = await Promise.all([
         withDownloadUrls(rows),
         missingMetaCountPromise,
+        unscannedMissingCountPromise,
       ]);
 
-      return { moments, nextCursor, missingMetaCount };
+      return { moments, nextCursor, missingMetaCount, unscannedMissingCount };
     }),
+
+  // 기존 R2 원본에서 EXIF/MP4 메타데이터를 Range 읽기로 1회 추출해 빈 필드를 채운다.
+  scanMissingMetadata: spaceProcedure.mutation(async ({ ctx }) => {
+    assertNotDemoUser(ctx.session.user.email, ctx.locale);
+    await consumeOrThrow(momentScanCheck(ctx.space.id), ctx.locale);
+    return scanSpaceMissingMoments({ spaceId: ctx.space.id });
+  }),
 
   // 미디어맵 및 촬영일 순 동선 표시용 - 위치가 기록된 항목 전체를 시간 오름차순으로 돌려준다.
   mapPoints: spaceProcedure.query(async ({ ctx }) => {
     const rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
       SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
              "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
-             "durationSec", "createdAt"
+             "durationSec", "metadataScannedAt", "createdAt"
       FROM "Moment"
       WHERE "spaceId" = ${ctx.space.id}
         AND "lat" IS NOT NULL

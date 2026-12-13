@@ -112,6 +112,52 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await page.getByRole("button", { name: "선택한 위치로 기록" }).click();
   await expect(page.getByText("브루클린 브리지")).toBeVisible();
 
+  // 메타데이터 미입력 탭에서 기존 미스캔 원본 자동 불러오기 배너 및 스캔 완료 토스트 확인.
+  let scannedOnce = false;
+  await page.route("**/api/trpc/moment.list*", async (route) => {
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const payload = {
+      result: {
+        data: {
+          json: {
+            moments: [],
+            nextCursor: undefined,
+            missingMetaCount: scannedOnce ? 0 : 1,
+            unscannedMissingCount: scannedOnce ? 0 : 1,
+          },
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+  await page.route("**/api/trpc/moment.scanMissingMetadata*", async (route) => {
+    scannedOnce = true;
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const payload = {
+      result: {
+        data: {
+          json: { scanned: 1, updated: 1, failed: 0, remaining: 0 },
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+
+  await page.getByRole("tab", { name: /정보 미입력/ }).click();
+  const scanBtn = page.getByRole("button", { name: "원본에서 자동 불러오기 (1)" });
+  await expect(scanBtn).toBeVisible();
+  await scanBtn.click();
+  await expect(page.getByText("1건 중 1건의 촬영일·위치를 채웠어요")).toBeVisible();
+  await expect(scanBtn).toHaveCount(0);
+
   await context.close();
 });
 
@@ -134,8 +180,12 @@ test("기존 계정은 새 패치노트 팝업을 계정당 1회만 보고 다�
   await page.goto("/home");
   const dialog = page.getByRole("dialog", { name: "함께가 새로워졌어요" });
   await expect(dialog).toBeVisible();
+  const seenRes = page.waitForResponse(
+    (res) => res.url().includes("profile.markPatchSeen") && res.status() === 200,
+  );
   await dialog.getByRole("button", { name: "확인" }).click();
   await expect(dialog).toBeHidden();
+  await seenRes;
 
   // 같은 계정으로 새로고침해도 다시 뜨지 않는다.
   await page.reload();

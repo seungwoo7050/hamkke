@@ -79,6 +79,42 @@ export async function deleteUpload(key: string) {
   await client.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
 }
 
+/**
+ * R2 오브젝트의 지정 바이트 범위(start..endInclusive)만 부분 읽기한다.
+ * 기존 사진·영상 메타데이터 백필에서 파일 전체를 내려받지 않고 헤더/moov만 읽는 용도.
+ */
+export async function readObjectRange(
+  key: string,
+  start: number,
+  endInclusive: number,
+): Promise<Uint8Array | null> {
+  if (start < 0 || endInclusive < start) return null;
+  const client = createR2Client();
+  try {
+    const res = await client.send(
+      new GetObjectCommand({
+        Bucket: process.env.R2_BUCKET_NAME,
+        Key: key,
+        Range: `bytes=${start}-${endInclusive}`,
+      }),
+    );
+    if (!res.Body) return null;
+    return new Uint8Array(await res.Body.transformToByteArray());
+  } catch (err) {
+    const meta = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+    const status = meta.$metadata?.httpStatusCode;
+    if (
+      status === 404 ||
+      status === 416 ||
+      meta.name === "NoSuchKey" ||
+      meta.name === "InvalidRange"
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 /** 임시 경로의 파일을 정식 경로로 옮긴다(복사 후 임시 파일 삭제). 형식 등 메타데이터는 그대로. */
 export async function promoteUpload(pendingKey: string, finalKey: string) {
   const client = createR2Client();

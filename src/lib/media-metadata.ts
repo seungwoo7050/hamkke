@@ -12,6 +12,11 @@ export type ExtractedMediaMetadata = {
   durationSec: number | null;
 };
 
+export type SliceableSource = {
+  size: number;
+  readSlice(start: number, end: number): Promise<Uint8Array>;
+};
+
 type ParsedTimestampLocation = {
   takenAt: Date | null;
   lat: number | null;
@@ -295,6 +300,147 @@ export function parseExifFromBuffer(bytes: Uint8Array): ParsedTimestampLocation 
   return empty;
 }
 
+function isValidDimensions(width: number, height: number) {
+  return (
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width >= 1 &&
+    width <= 20_000 &&
+    height >= 1 &&
+    height <= 20_000
+  );
+}
+
+function readTiffOrientation(bytes: Uint8Array, tiffStart: number): number | null {
+  if (tiffStart < 0 || tiffStart + 8 > bytes.length) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const le = bytes[tiffStart] === 0x49 && bytes[tiffStart + 1] === 0x49;
+  const be = bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d;
+  if (!le && !be) return null;
+  if (view.getUint16(tiffStart + 2, le) !== 0x002a) return null;
+
+  const ifd0Start = tiffStart + view.getUint32(tiffStart + 4, le);
+  if (ifd0Start + 2 > bytes.length) return null;
+  const count = view.getUint16(ifd0Start, le);
+  for (let i = 0; i < count; i++) {
+    const entry = ifd0Start + 2 + i * 12;
+    if (entry + 12 > bytes.length) break;
+    if (view.getUint16(entry, le) === 0x0112) {
+      const value = view.getUint16(entry + 8, le);
+      return value >= 1 && value <= 8 ? value : null;
+    }
+  }
+  return null;
+}
+
+/** JPEG/PNG/WebP/GIF 헤더 바이트에서 원본 픽셀 크기를 추출한다(EXIF 회전 5~8 반영). */
+export function parseImageDimensionsFromBytes(
+  bytes: Uint8Array,
+): { width: number; height: number } | null {
+  if (bytes.length < 10) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  // 1) PNG: IHDR 청크가 시그니처(8B) 바로 뒤에 온다.
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    readAscii(bytes, 12, 4) === "IHDR"
+  ) {
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    return isValidDimensions(width, height) ? { width, height } : null;
+  }
+
+  // 2) GIF87a / GIF89a
+  if (readAscii(bytes, 0, 4) === "GIF8") {
+    const width = view.getUint16(6, true);
+    const height = view.getUint16(8, true);
+    return isValidDimensions(width, height) ? { width, height } : null;
+  }
+
+  // 3) WebP (VP8X / VP8  / VP8L)
+  if (
+    bytes.length >= 30 &&
+    readAscii(bytes, 0, 4) === "RIFF" &&
+    readAscii(bytes, 8, 4) === "WEBP"
+  ) {
+    const chunk = readAscii(bytes, 12, 4);
+    if (chunk === "VP8X") {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return isValidDimensions(width, height) ? { width, height } : null;
+    }
+    if (chunk === "VP8 " && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      const width = view.getUint16(26, true) & 0x3fff;
+      const height = view.getUint16(28, true) & 0x3fff;
+      return isValidDimensions(width, height) ? { width, height } : null;
+    }
+    if (chunk === "VP8L" && bytes[20] === 0x2f) {
+      const bits = view.getUint32(21, true);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >>> 14) & 0x3fff) + 1;
+      return isValidDimensions(width, height) ? { width, height } : null;
+    }
+  }
+
+  // 4) JPEG: APP1 EXIF Orientation과 SOF0/1/2 마커를 함께 읽는다.
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let orientation: number | null = null;
+    let offset = 2;
+    while (offset + 4 <= bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset++];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (offset + 2 > bytes.length) break;
+      const segLen = view.getUint16(offset, false);
+      if (segLen < 2 || offset + segLen > bytes.length) break;
+
+      if (
+        marker === 0xe1 &&
+        orientation === null &&
+        segLen >= 8 &&
+        readAscii(bytes, offset + 2, 4) === "Exif" &&
+        bytes[offset + 6] === 0 &&
+        bytes[offset + 7] === 0
+      ) {
+        orientation = readTiffOrientation(bytes, offset + 8);
+      } else if (
+        (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) &&
+        offset + 7 <= bytes.length
+      ) {
+        const rawHeight = view.getUint16(offset + 3, false);
+        const rawWidth = view.getUint16(offset + 5, false);
+        const rotated = orientation !== null && orientation >= 5 && orientation <= 8;
+        const width = rotated ? rawHeight : rawWidth;
+        const height = rotated ? rawWidth : rawHeight;
+        return isValidDimensions(width, height) ? { width, height } : null;
+      }
+      offset += segLen;
+    }
+  }
+
+  return null;
+}
+
+/** DOM 없이 순수 바이트 버퍼에서 이미지의 촬영일·GPS·해상도를 한 번에 추출한다. */
+export function extractImageMetadataFromBytes(bytes: Uint8Array): ExtractedMediaMetadata {
+  const exif = parseExifFromBuffer(bytes);
+  const dim = parseImageDimensionsFromBytes(bytes);
+  return {
+    takenAt: exif.takenAt,
+    lat: exif.lat,
+    lng: exif.lng,
+    width: dim?.width ?? null,
+    height: dim?.height ?? null,
+    durationSec: null,
+  };
+}
+
 /** ISO 6709 좌표 문자열("+37.5665+126.9780/" 등) → { lat, lng }. */
 export function parseIso6709(text: string): { lat: number; lng: number } | null {
   const match = /([+-]\d{2}(?:\.\d+)?)([+-]\d{3}(?:\.\d+)?)/.exec(text);
@@ -334,9 +480,16 @@ function readBoxHeader(
   return { type, headerSize: 8, boxSize: size32 };
 }
 
-/** MP4/MOV moov 박스 바이트에서 mvhd creation_time과 ©xyz/ISO6709 GPS를 추출한다. */
-export function parseMp4MoovMetadata(moovBytes: Uint8Array): ParsedTimestampLocation {
-  const result: ParsedTimestampLocation = { takenAt: null, lat: null, lng: null };
+/** MP4/MOV moov 박스 바이트에서 촬영일·GPS·해상도(회전 보정)·길이를 추출한다. */
+export function parseMp4MoovDetails(moovBytes: Uint8Array): ExtractedMediaMetadata {
+  const result: ExtractedMediaMetadata = {
+    takenAt: null,
+    lat: null,
+    lng: null,
+    width: null,
+    height: null,
+    durationSec: null,
+  };
   if (moovBytes.length < 8) return result;
   const view = new DataView(moovBytes.buffer, moovBytes.byteOffset, moovBytes.byteLength);
 
@@ -350,20 +503,60 @@ export function parseMp4MoovMetadata(moovBytes: Uint8Array): ParsedTimestampLoca
       const payloadStart = offset + box.headerSize;
       const boxEnd = offset + box.boxSize;
 
-      if (box.type === "mvhd" && !result.takenAt) {
+      if (box.type === "mvhd") {
         if (payloadStart + 8 <= boxEnd) {
           const version = moovBytes[payloadStart];
           let creationSec = 0;
           if (version === 0 && payloadStart + 8 <= boxEnd) {
             creationSec = view.getUint32(payloadStart + 4, false);
+            if (result.durationSec === null && payloadStart + 20 <= boxEnd) {
+              const timescale = view.getUint32(payloadStart + 12, false);
+              const duration = view.getUint32(payloadStart + 16, false);
+              if (timescale > 0) {
+                const sec = Math.round(duration / timescale);
+                if (sec >= 0 && sec <= 36_000) result.durationSec = sec;
+              }
+            }
           } else if (version === 1 && payloadStart + 12 <= boxEnd) {
             const hi = view.getUint32(payloadStart + 4, false);
             const lo = view.getUint32(payloadStart + 8, false);
             creationSec = hi * 2 ** 32 + lo;
+            if (result.durationSec === null && payloadStart + 32 <= boxEnd) {
+              const timescale = view.getUint32(payloadStart + 20, false);
+              const dHi = view.getUint32(payloadStart + 24, false);
+              const dLo = view.getUint32(payloadStart + 28, false);
+              const duration = dHi * 2 ** 32 + dLo;
+              if (timescale > 0) {
+                const sec = Math.round(duration / timescale);
+                if (sec >= 0 && sec <= 36_000) result.durationSec = sec;
+              }
+            }
           }
-          if (creationSec > MAC_EPOCH_OFFSET_SEC) {
+          if (!result.takenAt && creationSec > MAC_EPOCH_OFFSET_SEC) {
             const d = new Date((creationSec - MAC_EPOCH_OFFSET_SEC) * 1000);
             if (isPlausibleDate(d)) result.takenAt = d;
+          }
+        }
+      } else if (box.type === "tkhd" && result.width === null && payloadStart + 4 <= boxEnd) {
+        const version = moovBytes[payloadStart];
+        const matrixOff = version === 1 ? payloadStart + 52 : payloadStart + 40;
+        const widthOff = version === 1 ? payloadStart + 88 : payloadStart + 76;
+        const heightOff = widthOff + 4;
+        if (heightOff + 4 <= boxEnd) {
+          const rawWidth = view.getUint32(widthOff, false) >>> 16;
+          const rawHeight = view.getUint32(heightOff, false) >>> 16;
+          if (rawWidth > 0 && rawHeight > 0) {
+            const a = view.getInt32(matrixOff, false);
+            const b = view.getInt32(matrixOff + 4, false);
+            const c = view.getInt32(matrixOff + 12, false);
+            const d = view.getInt32(matrixOff + 16, false);
+            const rotated = a === 0 && d === 0 && b !== 0 && c !== 0;
+            const width = rotated ? rawHeight : rawWidth;
+            const height = rotated ? rawWidth : rawHeight;
+            if (isValidDimensions(width, height)) {
+              result.width = width;
+              result.height = height;
+            }
           }
         }
       } else if (box.type === "\u00a9xyz" && result.lat === null) {
@@ -376,7 +569,7 @@ export function parseMp4MoovMetadata(moovBytes: Uint8Array): ParsedTimestampLoca
           result.lat = coords.lat;
           result.lng = coords.lng;
         }
-      } else if (box.type === "moov" || box.type === "udta") {
+      } else if (box.type === "moov" || box.type === "udta" || box.type === "trak") {
         scanChildren(payloadStart, boxEnd, depth + 1);
       } else if (box.type === "meta") {
         // ISO BMFF meta는 4바이트 version/flags fullbox이고, QuickTime meta는 바로 하위 박스일 수 있다.
@@ -415,19 +608,33 @@ export function parseMp4MoovMetadata(moovBytes: Uint8Array): ParsedTimestampLoca
   return result;
 }
 
+/** MP4/MOV moov 박스 바이트에서 mvhd creation_time과 ©xyz/ISO6709 GPS를 추출한다. */
+export function parseMp4MoovMetadata(moovBytes: Uint8Array): ParsedTimestampLocation {
+  const { takenAt, lat, lng } = parseMp4MoovDetails(moovBytes);
+  return { takenAt, lat, lng };
+}
+
 /**
  * 대용량 영상(MP4/MOV)에서 전체 파일을 읽지 않고 최상위 ISOBMFF 박스 헤더만 점프해
- * moov 박스만 Blob.slice로 부분 읽기한다.
+ * moov 박스만 부분 읽기한다. 브라우저 Blob과 서버 R2 Range 읽기가 같은 파서를 공유한다.
  */
-export async function extractVideoBoxMetadata(file: Blob): Promise<ParsedTimestampLocation> {
-  const empty: ParsedTimestampLocation = { takenAt: null, lat: null, lng: null };
+export async function extractVideoMetadataFromSource(
+  source: SliceableSource,
+): Promise<ExtractedMediaMetadata> {
+  const empty: ExtractedMediaMetadata = {
+    takenAt: null,
+    lat: null,
+    lng: null,
+    width: null,
+    height: null,
+    durationSec: null,
+  };
   let offset = 0;
   let count = 0;
-  while (offset + 8 <= file.size && count++ < MAX_TOP_LEVEL_BOXES) {
-    const headerBuf = await file.slice(offset, Math.min(offset + 16, file.size)).arrayBuffer();
-    const headerBytes = new Uint8Array(headerBuf);
+  while (offset + 8 <= source.size && count++ < MAX_TOP_LEVEL_BOXES) {
+    const headerBytes = await source.readSlice(offset, Math.min(offset + 16, source.size));
     if (headerBytes.length < 8) break;
-    const view = new DataView(headerBuf);
+    const view = new DataView(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength);
     const size32 = view.getUint32(0, false);
     const type = String.fromCharCode(
       headerBytes[4],
@@ -438,7 +645,7 @@ export async function extractVideoBoxMetadata(file: Blob): Promise<ParsedTimesta
 
     let boxSize: number;
     if (size32 === 0) {
-      boxSize = file.size - offset;
+      boxSize = source.size - offset;
     } else if (size32 === 1) {
       if (headerBytes.length < 16) break;
       boxSize = view.getUint32(8, false) * 2 ** 32 + view.getUint32(12, false);
@@ -450,16 +657,27 @@ export async function extractVideoBoxMetadata(file: Blob): Promise<ParsedTimesta
 
     if (type === "moov") {
       if (boxSize <= MAX_MOOV_BYTES) {
-        const moovBuf = await file
-          .slice(offset, Math.min(offset + boxSize, file.size))
-          .arrayBuffer();
-        return parseMp4MoovMetadata(new Uint8Array(moovBuf));
+        const moovBytes = await source.readSlice(offset, Math.min(offset + boxSize, source.size));
+        return parseMp4MoovDetails(moovBytes);
       }
       return empty;
     }
     offset += boxSize;
   }
   return empty;
+}
+
+function blobToSliceable(blob: Blob): SliceableSource {
+  return {
+    size: blob.size,
+    readSlice: async (start, end) => new Uint8Array(await blob.slice(start, end).arrayBuffer()),
+  };
+}
+
+/** 대용량 영상 Blob에서 최상위 박스 헤더만 점프해 촬영일·GPS를 추출한다. */
+export async function extractVideoBoxMetadata(file: Blob): Promise<ParsedTimestampLocation> {
+  const { takenAt, lat, lng } = await extractVideoMetadataFromSource(blobToSliceable(file));
+  return { takenAt, lat, lng };
 }
 
 function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
@@ -524,17 +742,17 @@ export async function extractMediaMetadata(file: File): Promise<ExtractedMediaMe
     if (file.type.startsWith("video/")) {
       const [boxMeta, dim] = await Promise.all([
         file.type === "video/mp4" || file.type === "video/quicktime"
-          ? extractVideoBoxMetadata(file).catch(() => ({ takenAt: null, lat: null, lng: null }))
-          : Promise.resolve({ takenAt: null, lat: null, lng: null }),
+          ? extractVideoMetadataFromSource(blobToSliceable(file)).catch(() => empty)
+          : Promise.resolve(empty),
         readVideoDimensions(file),
       ]);
       return {
         takenAt: boxMeta.takenAt,
         lat: boxMeta.lat,
         lng: boxMeta.lng,
-        width: dim?.width ?? null,
-        height: dim?.height ?? null,
-        durationSec: dim?.durationSec ?? null,
+        width: dim?.width ?? boxMeta.width,
+        height: dim?.height ?? boxMeta.height,
+        durationSec: dim?.durationSec ?? boxMeta.durationSec,
       };
     }
 
@@ -543,15 +761,13 @@ export async function extractMediaMetadata(file: File): Promise<ExtractedMediaMe
         file.arrayBuffer().catch(() => null),
         readImageDimensions(file),
       ]);
-      const exif = buf
-        ? parseExifFromBuffer(new Uint8Array(buf))
-        : { takenAt: null, lat: null, lng: null };
+      const parsed = buf ? extractImageMetadataFromBytes(new Uint8Array(buf)) : empty;
       return {
-        takenAt: exif.takenAt,
-        lat: exif.lat,
-        lng: exif.lng,
-        width: dim?.width ?? null,
-        height: dim?.height ?? null,
+        takenAt: parsed.takenAt,
+        lat: parsed.lat,
+        lng: parsed.lng,
+        width: dim?.width ?? parsed.width,
+        height: dim?.height ?? parsed.height,
         durationSec: null,
       };
     }

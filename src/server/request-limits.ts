@@ -36,6 +36,11 @@ export const REQUEST_LIMITS = {
     { max: 30, windowMs: MINUTE },
     { max: 300, windowMs: DAY },
   ],
+  // 기존 R2 원본 메타데이터 백필 스캔은 스페이스 단위로 제한해 R2 읽기 폭주를 막는다.
+  momentScan: [
+    { max: 20, windowMs: 10 * MINUTE },
+    { max: 60, windowMs: DAY },
+  ],
 } as const;
 
 export const chatMessageCheck = (userId: string): Check[] => [
@@ -67,4 +72,8 @@ export const demoStartCheck = (ip: string): Check[] => [
 
 export const placeSearchCheck = (userId: string): Check[] => [
   { bucket: "location.searchPlaces", subject: userId, limits: REQUEST_LIMITS.placeSearch },
+];
+
+export const momentScanCheck = (spaceId: string): Check[] => [
+  { bucket: "moment.scan", subject: spaceId, limits: REQUEST_LIMITS.momentScan },
 ];

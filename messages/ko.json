@@ -323,7 +323,13 @@
     "uploadAction": "올리기",
     "mapCount": "위치 기록 {count}건",
     "showRoute": "동선 보기",
-    "hideRoute": "동선 숨기기"
+    "hideRoute": "동선 숨기기",
+    "scanBannerDesc": "예전에 올린 사진·영상 원본에서 촬영일과 위치를 한 번만 자동으로 읽어 채워요",
+    "scanAction": "원본에서 자동 불러오기 ({count})",
+    "scanning": "원본 확인 중…",
+    "scanUpdated": "{scanned}건 중 {updated}건의 촬영일·위치를 채웠어요",
+    "scanNoneFound": "{scanned}건을 확인했지만 원본에 추가로 읽을 정보가 없었어요",
+    "scanFailed": "원본 파일 정보를 읽지 못했어요. 잠시 후 다시 시도해 주세요"
   },
   "meetups": {
     "title": "함께한 곳",

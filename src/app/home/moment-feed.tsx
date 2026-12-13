@@ -11,10 +11,12 @@ import {
   ArrowUpDown,
   Calendar,
   ImagePlus,
+  Loader2,
   Map as MapIcon,
   MapPin,
   Pencil,
   Play,
+  ScanSearch,
   Trash2,
   X,
 } from "lucide-react";
@@ -132,12 +134,48 @@ export function MomentFeed() {
       },
     }),
   );
+  const scanMutation = useMutation(trpc.moment.scanMissingMetadata.mutationOptions());
+  const [scanning, setScanning] = useState(false);
 
   const moments = useMemo(
     () => listQuery.data?.pages.flatMap((page) => page.moments) ?? [],
     [listQuery.data],
   );
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
+  const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
+
+  async function handleScanOriginals() {
+    if (scanning) return;
+    setScanning(true);
+    let totalScanned = 0;
+    let totalUpdated = 0;
+    let totalFailed = 0;
+    let remaining = unscannedMissingCount;
+    let batches = 0;
+    try {
+      while (remaining > 0 && batches < 10) {
+        batches++;
+        const res = await scanMutation.mutateAsync();
+        totalScanned += res.scanned;
+        totalUpdated += res.updated;
+        totalFailed += res.failed;
+        remaining = res.remaining;
+        if (res.scanned === 0) break;
+      }
+      invalidateMoments();
+      if (totalUpdated > 0) {
+        toast(t("scanUpdated", { updated: totalUpdated, scanned: totalScanned }));
+      } else if (totalFailed > 0 && totalScanned === 0) {
+        toast.error(t("scanFailed"));
+      } else {
+        toast(t("scanNoneFound", { scanned: totalScanned }));
+      }
+    } catch (err) {
+      toast.error(err instanceof TRPCClientError ? err.message : t("scanFailed"));
+    } finally {
+      setScanning(false);
+    }
+  }
 
   // 촬영일순일 때는 연·월별로 묶어 타임라인처럼 읽히게 한다.
   const groups = useMemo(() => {
@@ -263,6 +301,26 @@ export function MomentFeed() {
           </Button>
         )}
       </div>
+
+      {view === "missingMeta" && unscannedMissingCount > 0 && (
+        <div className="bg-muted/60 mb-3 flex flex-col items-start gap-2 rounded-lg p-3">
+          <p className="text-muted-foreground text-xs">{t("scanBannerDesc")}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={scanning}
+            onClick={() => void handleScanOriginals()}
+          >
+            {scanning ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <ScanSearch className="size-4" />
+            )}
+            {scanning ? t("scanning") : t("scanAction", { count: unscannedMissingCount })}
+          </Button>
+        </div>
+      )}
 
       {view === "map" ? (
         mapQuery.isPending ? (
