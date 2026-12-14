@@ -4,7 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { translator } from "@/i18n/server";
 import type { Db } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
-import { headUpload } from "@/lib/r2";
+import { deleteUpload, headUpload } from "@/lib/r2";
 
 type Folder = "messages" | "moments";
 
@@ -66,4 +66,38 @@ export function withUploadRegistrationLock<T>(spaceId: string, fn: (tx: Db) => P
     // 잠금을 쥔 채 R2를 두세 번 부르므로(확인·복사·삭제) 기본 5초보다 넉넉하게.
     { timeout: 20_000, maxWait: 20_000 },
   );
+}
+
+/**
+ * 추억(Moment)과 채팅(Message)이 동일한 R2 오브젝트 키를 공유할 수 있으므로,
+ * 삭제 대상 행을 제외하고 남은 참조가 0건일 때만 실제 R2 오브젝트를 삭제한다.
+ * R2 선삭제 불변식을 유지해 R2 실패 시 DB 행이 남아 재시도할 수 있게 한다.
+ */
+export async function deleteUploadIfUnreferenced(
+  key: string,
+  spaceId: string,
+  exclude: { momentId?: string; messageIds?: string[] } = {},
+  db: Db = prisma,
+  deleteFn: (k: string) => Promise<void> = deleteUpload,
+): Promise<boolean> {
+  const [remainingMoments, remainingMessages] = await Promise.all([
+    db.moment.count({
+      where: {
+        spaceId,
+        mediaUrl: key,
+        ...(exclude.momentId ? { id: { not: exclude.momentId } } : {}),
+      },
+    }),
+    db.message.count({
+      where: {
+        spaceId,
+        content: key,
+        type: { in: ["image", "video", "voice"] },
+        ...(exclude.messageIds?.length ? { id: { notIn: exclude.messageIds } } : {}),
+      },
+    }),
+  ]);
+  if (remainingMoments + remainingMessages > 0) return false;
+  await deleteFn(key);
+  return true;
 }

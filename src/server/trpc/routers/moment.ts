@@ -2,14 +2,27 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { Prisma, type Moment as MomentRow } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { type Db, FREE_TIER_LIMITS, isPremiumOpen, isPremiumSpace } from "@/lib/plan";
-import { createDownloadUrl, createUploadUrl, deleteUpload, promoteUpload } from "@/lib/r2";
-import { IMAGE_TYPES, MAX_UPLOAD_BYTES, VIDEO_TYPES, mediaKindOf } from "@/lib/upload-limits";
+import { type Db, FREE_TIER_LIMITS, getSpaceEntitlement, isPremiumOpen } from "@/lib/plan";
+import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
+import {
+  FILE_HASH_REGEX,
+  IMAGE_TYPES,
+  MAX_BATCH_UPLOAD_COUNT,
+  MAX_UPLOAD_BYTES,
+  VIDEO_TYPES,
+  mediaKindOf,
+} from "@/lib/upload-limits";
+import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { consumeOrThrow } from "@/server/rate-limit";
 import { momentScanCheck, uploadUrlCheck } from "@/server/request-limits";
 import { scanSpaceMissingMoments } from "@/server/moment-backfill";
-import { assertStorageAvailable } from "@/server/storage-quota";
-import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
+import { assertStorageAvailable, reclaimStorageIfNeeded } from "@/server/storage-quota";
+import {
+  deleteUploadIfUnreferenced,
+  newUploadKey,
+  verifyUpload,
+  withUploadRegistrationLock,
+} from "@/server/uploads";
 import { assertNotDemoUser } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
@@ -26,9 +39,23 @@ const momentMetaFields = {
 const latLngPaired = (v: { lat?: number | null; lng?: number | null }) =>
   (v.lat == null) === (v.lng == null);
 
+const fileHashSchema = z.string().regex(FILE_HASH_REGEX);
+
 const createMomentInput = z
   .object({
     key: z.string().min(1),
+    fileHash: fileHashSchema.optional(),
+    caption: z.string().trim().max(300).optional(),
+    ...momentMetaFields,
+    width: z.number().int().positive().max(20_000).nullish(),
+    height: z.number().int().positive().max(20_000).nullish(),
+    durationSec: z.number().int().min(0).max(36_000).nullish(),
+  })
+  .refine(latLngPaired, { message: "위도와 경도는 함께 입력해야 해요", path: ["lat"] });
+
+const createFromSharedHashInput = z
+  .object({
+    fileHash: fileHashSchema,
     caption: z.string().trim().max(300).optional(),
     ...momentMetaFields,
     width: z.number().int().positive().max(20_000).nullish(),
@@ -52,7 +79,8 @@ async function assertMomentQuota(
   locale: string | null | undefined,
   db: Db = prisma,
 ) {
-  if (await isPremiumSpace(spaceId, db)) return;
+  const { premium, unlimited } = await getSpaceEntitlement(spaceId, db);
+  if (premium || unlimited) return;
   const count = await db.moment.count({ where: { spaceId } });
   if (count >= FREE_TIER_LIMITS.moments) {
     throw new TRPCError({
@@ -74,6 +102,37 @@ async function withDownloadUrls(rows: MomentRow[]) {
 }
 
 export const momentRouter = router({
+  // 다중 선택 업로드 전 스페이스 내 중복(추억) 및 채팅에서 0바이트 재사용 가능한 해시를 조회한다.
+  checkDuplicates: spaceProcedure
+    .input(z.object({ hashes: z.array(fileHashSchema).max(MAX_BATCH_UPLOAD_COUNT) }))
+    .query(async ({ ctx, input }) => {
+      const unique = [...new Set(input.hashes)];
+      if (unique.length === 0)
+        return { inMoments: [] as string[], reusableFromChat: [] as string[] };
+      const [momentHits, chatHits] = await Promise.all([
+        prisma.moment.findMany({
+          where: { spaceId: ctx.space.id, fileHash: { in: unique } },
+          select: { fileHash: true },
+        }),
+        prisma.message.findMany({
+          where: {
+            spaceId: ctx.space.id,
+            type: { in: ["image", "video"] },
+            fileHash: { in: unique },
+          },
+          select: { fileHash: true },
+        }),
+      ]);
+      const inMomentsSet = new Set(momentHits.flatMap((m) => (m.fileHash ? [m.fileHash] : [])));
+      const reusableSet = new Set(
+        chatHits.flatMap((m) => (m.fileHash && !inMomentsSet.has(m.fileHash) ? [m.fileHash] : [])),
+      );
+      return {
+        inMoments: [...inMomentsSet],
+        reusableFromChat: [...reusableSet],
+      };
+    }),
+
   // R2에 직접 업로드할 presigned PUT URL 발급 - chat.createImageUploadUrl과
   // 동일한 패턴(서버는 파일 바이트를 거치지 않는다). 무료 티어는 사진·영상을 합친
   // 개수를 제한한다(PRD.md §3.5 "무제한 사진/영상 저장"이 프리미엄 혜택) - 업로드
@@ -84,6 +143,7 @@ export const momentRouter = router({
         .object({
           contentType: z.enum(ALLOWED_TYPES),
           size: z.number().int().positive(),
+          fileHash: fileHashSchema.optional(),
         })
         // 상한은 종류마다 다르다(사진 10MB, 영상 100MB).
         .refine((v) => v.size <= MAX_UPLOAD_BYTES[mediaKindOf(v.contentType)!], {
@@ -92,8 +152,22 @@ export const momentRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      if (input.fileHash) {
+        const dup = await prisma.moment.findFirst({
+          where: { spaceId: ctx.space.id, fileHash: input.fileHash },
+          select: { id: true },
+        });
+        if (dup) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: translator(ctx.locale)("errors.duplicateMedia"),
+          });
+        }
+      }
       await assertMomentQuota(ctx.space.id, ctx.locale);
-      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
+      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale, prisma, {
+        allowAutoPrunePrecheck: true,
+      });
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
 
       const key = newUploadKey("moments", ctx.space.id);
@@ -102,42 +176,132 @@ export const momentRouter = router({
     }),
 
   create: spaceProcedure.input(createMomentInput).mutation(async ({ ctx, input }) => {
-    const moment = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
-      await assertMomentQuota(ctx.space.id, ctx.locale, tx);
-      const { size, contentType, finalKey } = await verifyUpload(input.key, {
-        folder: "moments",
-        spaceId: ctx.space.id,
-        allowedTypes: ALLOWED_TYPES,
-        locale: ctx.locale,
-      });
-      await assertStorageAvailable(ctx.space.id, size, ctx.locale, tx);
-      // 신고한 형식이 아니라 실제로 올라간 형식으로 정한다 - verifyUpload가 허용
-      // 목록 안인 것을 확인했으므로 null이 아니다.
-      const mediaKind = mediaKindOf(contentType)!;
-      await promoteUpload(input.key, finalKey);
-
-      return tx.moment.create({
-        data: {
+    const { moment, prunedMessageIds, dedupedCount } = await withUploadRegistrationLock(
+      ctx.space.id,
+      async (tx) => {
+        await assertMomentQuota(ctx.space.id, ctx.locale, tx);
+        if (input.fileHash) {
+          const dup = await tx.moment.findFirst({
+            where: { spaceId: ctx.space.id, fileHash: input.fileHash },
+            select: { id: true },
+          });
+          if (dup) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: translator(ctx.locale)("errors.duplicateMedia"),
+            });
+          }
+        }
+        const { size, contentType, finalKey } = await verifyUpload(input.key, {
+          folder: "moments",
           spaceId: ctx.space.id,
-          uploaderId: ctx.session.user.id,
-          mediaUrl: finalKey,
-          mediaKind,
-          mediaSize: size,
-          caption: input.caption || null,
-          takenAt: input.takenAt ?? null,
-          lat: input.lat ?? null,
-          lng: input.lng ?? null,
-          placeName: input.placeName || null,
-          width: input.width ?? null,
-          height: input.height ?? null,
-          durationSec: input.durationSec ?? null,
-          // 신규 업로드는 직전에 클라이언트에서 EXIF/MP4를 이미 읽었으므로 재스캔 대상에서 제외.
-          metadataScannedAt: new Date(),
-        },
-      });
-    });
-    return { ...moment, mediaUrl: await createDownloadUrl(moment.mediaUrl) };
+          allowedTypes: ALLOWED_TYPES,
+          locale: ctx.locale,
+        });
+        const { dedupedCount, prunedMessageIds } = await reclaimStorageIfNeeded(
+          ctx.space.id,
+          size,
+          ctx.locale,
+          tx,
+        );
+        // 신고한 형식이 아니라 실제로 올라간 형식으로 정한다 - verifyUpload가 허용
+        // 목록 안인 것을 확인했으므로 null이 아니다.
+        const mediaKind = mediaKindOf(contentType)!;
+        await promoteUpload(input.key, finalKey);
+
+        const created = await tx.moment.create({
+          data: {
+            spaceId: ctx.space.id,
+            uploaderId: ctx.session.user.id,
+            mediaUrl: finalKey,
+            mediaKind,
+            mediaSize: size,
+            fileHash: input.fileHash ?? null,
+            caption: input.caption || null,
+            takenAt: input.takenAt ?? null,
+            lat: input.lat ?? null,
+            lng: input.lng ?? null,
+            placeName: input.placeName || null,
+            width: input.width ?? null,
+            height: input.height ?? null,
+            durationSec: input.durationSec ?? null,
+            // 신규 업로드는 직전에 클라이언트에서 EXIF/MP4를 이미 읽었으므로 재스캔 대상에서 제외.
+            metadataScannedAt: new Date(),
+          },
+        });
+        return { moment: created, prunedMessageIds, dedupedCount };
+      },
+    );
+    if (prunedMessageIds.length > 0) {
+      await broadcastToSpace(ctx.space.id, "messages-deleted", { ids: prunedMessageIds });
+    }
+    return {
+      ...moment,
+      mediaUrl: await createDownloadUrl(moment.mediaUrl),
+      prunedChatMediaCount: prunedMessageIds.length,
+      dedupedChatMediaCount: dedupedCount,
+    };
   }),
+
+  // 채팅에 이미 올라간 동일 SHA-256 미디어를 R2 재업로드·추가 용량 없이 추억으로 등록한다.
+  createFromSharedHash: spaceProcedure
+    .input(createFromSharedHashInput)
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const moment = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
+        await assertMomentQuota(ctx.space.id, ctx.locale, tx);
+        const dup = await tx.moment.findFirst({
+          where: { spaceId: ctx.space.id, fileHash: input.fileHash },
+          select: { id: true },
+        });
+        if (dup) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: translator(ctx.locale)("errors.duplicateMedia"),
+          });
+        }
+        const source = await tx.message.findFirst({
+          where: {
+            spaceId: ctx.space.id,
+            fileHash: input.fileHash,
+            type: { in: ["image", "video"] },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { content: true, type: true, mediaSize: true },
+        });
+        if (!source) {
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: translator(ctx.locale)("errors.uploadNotFound"),
+          });
+        }
+        return tx.moment.create({
+          data: {
+            spaceId: ctx.space.id,
+            uploaderId: ctx.session.user.id,
+            mediaUrl: source.content,
+            mediaKind: source.type === "video" ? "video" : "image",
+            mediaSize: source.mediaSize,
+            fileHash: input.fileHash,
+            caption: input.caption || null,
+            takenAt: input.takenAt ?? null,
+            lat: input.lat ?? null,
+            lng: input.lng ?? null,
+            placeName: input.placeName || null,
+            width: input.width ?? null,
+            height: input.height ?? null,
+            durationSec: input.durationSec ?? null,
+            metadataScannedAt: new Date(),
+          },
+        });
+      });
+      return {
+        ...moment,
+        mediaUrl: await createDownloadUrl(moment.mediaUrl),
+        prunedChatMediaCount: 0,
+        dedupedChatMediaCount: 0,
+      };
+    }),
 
   // 같은 스페이스의 두 사람 모두 추억 메타데이터(촬영일·위치·캡션)를 보완할 수 있다.
   // 삭제는 여전히 올린 사람 본인만 허용한다.
@@ -230,7 +394,7 @@ export const momentRouter = router({
 
         rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
           SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
-                 "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
+                 "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
                  "durationSec", "metadataScannedAt", "createdAt"
           FROM "Moment"
           WHERE "spaceId" = ${ctx.space.id}
@@ -269,7 +433,7 @@ export const momentRouter = router({
   mapPoints: spaceProcedure.query(async ({ ctx }) => {
     const rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
       SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
-             "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
+             "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
              "durationSec", "metadataScannedAt", "createdAt"
       FROM "Moment"
       WHERE "spaceId" = ${ctx.space.id}
@@ -280,18 +444,20 @@ export const momentRouter = router({
     return withDownloadUrls(rows);
   }),
 
-  // R2 파일을 먼저 지운다 - 행만 지우면 파일은 계속 요금이 나가고, 지우고 다시
-  // 올리는 식으로 한도도 넘길 수 있었다. R2 삭제가 실패하면 행이 남아 다시 지울 수 있다.
+  // R2 파일을 먼저 지운다 - 채팅과 키를 공유 중이면 남은 참조가 0일 때만 삭제해
+  // 한쪽 삭제가 다른 쪽 원본을 깨뜨리지 않게 보호한다.
   delete: spaceProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
-    // 올린 사람만 지운다 - 화면이 삭제 버튼을 올린 사람에게만 보이는 것과 같은 규칙.
-    const moment = await prisma.moment.findFirst({
-      where: { id: input.id, spaceId: ctx.space.id, uploaderId: ctx.session.user.id },
-      select: { id: true, mediaUrl: true },
-    });
-    if (!moment) return { ok: true };
+    await withUploadRegistrationLock(ctx.space.id, async (tx) => {
+      // 올린 사람만 지운다 - 화면이 삭제 버튼을 올린 사람에게만 보이는 것과 같은 규칙.
+      const moment = await tx.moment.findFirst({
+        where: { id: input.id, spaceId: ctx.space.id, uploaderId: ctx.session.user.id },
+        select: { id: true, mediaUrl: true },
+      });
+      if (!moment) return;
 
-    await deleteUpload(moment.mediaUrl);
-    await prisma.moment.delete({ where: { id: moment.id } });
+      await deleteUploadIfUnreferenced(moment.mediaUrl, ctx.space.id, { momentId: moment.id }, tx);
+      await tx.moment.delete({ where: { id: moment.id } });
+    });
     return { ok: true };
   }),
 });

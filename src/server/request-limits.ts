@@ -21,10 +21,10 @@ export const REQUEST_LIMITS = {
   // 모든 변경 요청(mutation)의 사용자별 전체 상한 - 위 개별 한도가 없는
   // 쓰기(터치·일정·캡슐 등)를 스크립트로 반복해 DB·푸시를 채우는 것의 안전망.
   anyMutation: [{ max: 600, windowMs: 10 * MINUTE }],
-  // 대화 이미지·음성과 사진 업로드 주소를 합산한다.
+  // 대화 이미지·음성과 사진 업로드 주소를 합산한다(30장 다중 업로드 + 재시도를 수용).
   uploadUrl: [
-    { max: 30, windowMs: 10 * MINUTE },
-    { max: 300, windowMs: DAY },
+    { max: 90, windowMs: 10 * MINUTE },
+    { max: 500, windowMs: DAY },
   ],
   // 데모 세션 생성은 IP 단위로 제한해 임시 공간이 무한 생성되지 않게 막는다.
   demoStart: [

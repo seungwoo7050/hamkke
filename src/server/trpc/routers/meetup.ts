@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { FREE_TIER_LIMITS, isPremiumSpace } from "@/lib/plan";
+import { FREE_TIER_LIMITS, getSpaceEntitlement } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
 import { router, spaceProcedure } from "../init";
 
@@ -20,12 +20,13 @@ export const meetupRouter = router({
   // 예전엔 한도를 넘으면 오래된 핀을 지워서, 해지한 뒤 핀 하나가 지난 기록 여럿을
   // 되돌릴 수 없이 지웠다.
   list: spaceProcedure.query(async ({ ctx }) => {
-    const premium = await isPremiumSpace(ctx.space.id);
+    const { premium, unlimited } = await getSpaceEntitlement(ctx.space.id);
+    const unrestricted = premium || unlimited;
     const [pins, total] = await Promise.all([
       prisma.meetupPin.findMany({
         where: { spaceId: ctx.space.id },
         orderBy: PIN_ORDER,
-        ...(premium ? {} : { take: FREE_TIER_LIMITS.meetupPins }),
+        ...(unrestricted ? {} : { take: FREE_TIER_LIMITS.meetupPins }),
       }),
       prisma.meetupPin.count({ where: { spaceId: ctx.space.id } }),
     ]);
@@ -38,7 +39,8 @@ export const meetupRouter = router({
     const pin = await prisma.meetupPin.create({ data: { spaceId: ctx.space.id, ...input } });
 
     let visible = true;
-    if (!(await isPremiumSpace(ctx.space.id))) {
+    const { premium, unlimited } = await getSpaceEntitlement(ctx.space.id);
+    if (!premium && !unlimited) {
       const shown = await prisma.meetupPin.findMany({
         where: { spaceId: ctx.space.id },
         orderBy: PIN_ORDER,

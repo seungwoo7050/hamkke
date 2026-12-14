@@ -5,12 +5,14 @@
 /** 한도의 이 비율 이상을 쓰면 "곧 한도예요"를 조용히 알려준다. */
 export const NEAR_LIMIT_RATIO = 0.8;
 
-export type UsageItem = { used: number; limit: number };
+export type UsageItem = { used: number; limit: number | null };
 
 export function isNearLimit({ used, limit }: UsageItem) {
+  if (limit === null) return false;
   return used >= Math.ceil(limit * NEAR_LIMIT_RATIO);
 }
 
 export function isAtLimit({ used, limit }: UsageItem) {
+  if (limit === null) return false;
   return used >= limit;
 }

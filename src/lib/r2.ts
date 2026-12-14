@@ -79,6 +79,26 @@ export async function deleteUpload(key: string) {
   await client.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
 }
 
+/** 여러 R2 키를 1000개씩 묶어 일괄 삭제한다(FIFO 자동 정리 시 왕복 수 최소화). */
+export async function deleteUploads(keys: string[]) {
+  const unique = [...new Set(keys.filter(Boolean))];
+  if (unique.length === 0) return 0;
+  const client = createR2Client();
+  const Bucket = process.env.R2_BUCKET_NAME;
+  let deleted = 0;
+  for (let i = 0; i < unique.length; i += 1000) {
+    const chunk = unique.slice(i, i + 1000).map((Key) => ({ Key }));
+    const res = await client.send(
+      new DeleteObjectsCommand({ Bucket, Delete: { Objects: chunk, Quiet: true } }),
+    );
+    if (res.Errors?.length) {
+      throw new Error(`R2 삭제 실패: ${res.Errors.map((e) => e.Key).join(", ")}`);
+    }
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
 /**
  * R2 오브젝트의 지정 바이트 범위(start..endInclusive)만 부분 읽기한다.
  * 기존 사진·영상 메타데이터 백필에서 파일 전체를 내려받지 않고 헤더/moov만 읽는 용도.

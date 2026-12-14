@@ -3,15 +3,15 @@ import { z } from "zod";
 import {
   countPendingCapsules,
   FREE_TIER_LIMITS,
+  getSpaceEntitlement,
   isPremiumOpen,
-  isPremiumSpace,
   STORAGE_LIMIT_BYTES,
 } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { consumeOrThrow } from "@/server/rate-limit";
 import { billingSessionCheck } from "@/server/request-limits";
-import { storageUsedBytes } from "@/server/storage-quota";
+import { storageUsage } from "@/server/storage-quota";
 import { assertNotDemoUser } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
@@ -29,16 +29,35 @@ export const billingRouter = router({
   // 두 요금제 모두 보여 준다 - 한도에 부딪히기 전에 알 수 있게.
   usage: spaceProcedure.query(async ({ ctx }) => {
     const spaceId = ctx.space.id;
-    const [premium, storageUsed] = await Promise.all([
-      isPremiumSpace(spaceId),
-      storageUsedBytes(spaceId),
+    const [{ premium, unlimited }, usage, space] = await Promise.all([
+      getSpaceEntitlement(spaceId),
+      storageUsage(spaceId),
+      prisma.space.findUniqueOrThrow({
+        where: { id: spaceId },
+        select: { autoPruneChatMedia: true },
+      }),
     ]);
     const storage = {
-      used: storageUsed,
-      limit: premium ? STORAGE_LIMIT_BYTES.premium : STORAGE_LIMIT_BYTES.free,
+      used: usage.total,
+      limit: unlimited ? null : premium ? STORAGE_LIMIT_BYTES.premium : STORAGE_LIMIT_BYTES.free,
     };
+    const storageBreakdown = {
+      moments: usage.photos,
+      chatOnly: usage.chatOnly,
+    };
+    const autoPruneChatMedia = space.autoPruneChatMedia;
     const open = isPremiumOpen();
-    if (premium) return { premium: true as const, open, items: [], storage };
+    if (premium || unlimited) {
+      return {
+        premium,
+        unlimited,
+        open,
+        items: [],
+        storage,
+        storageBreakdown,
+        autoPruneChatMedia,
+      };
+    }
 
     const [moments, activeCapsules, meetupPins] = await Promise.all([
       prisma.moment.count({ where: { spaceId } }),
@@ -48,8 +67,11 @@ export const billingRouter = router({
 
     return {
       premium: false as const,
+      unlimited: false as const,
       open,
       storage,
+      storageBreakdown,
+      autoPruneChatMedia,
       items: [
         { key: "moments" as const, label: "사진", used: moments, limit: FREE_TIER_LIMITS.moments },
         {
@@ -67,6 +89,17 @@ export const billingRouter = router({
       ],
     };
   }),
+
+  setAutoPruneChatMedia: spaceProcedure
+    .input(z.object({ enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      await prisma.space.update({
+        where: { id: ctx.space.id },
+        data: { autoPruneChatMedia: input.enabled },
+      });
+      return { autoPruneChatMedia: input.enabled };
+    }),
 
   // 이중 구독 방지: 두 사람이 동시에 누르거나 결제 화면을 여러 번 열어도
   // 스페이스당 Customer 하나, 열린 Checkout 세션 하나만 쓴다 - 같은 세션은 한

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasR2 } from "@/test/services";
 import { prisma } from "@/lib/prisma";
 import { headUpload } from "@/lib/r2";
+import { deleteUploadIfUnreferenced } from "@/server/uploads";
 import { createCallerFactory } from "../init";
 import { appRouter } from "./_app";
 
@@ -480,5 +481,105 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await prisma.moment.count({ where: { spaceId } })).toBe(1);
     await deleteR2Object(key);
+  });
+
+  describe("SHA-256 중복 방지·채팅 0바이트 공유·무제한 우회·참조 카운트 삭제", () => {
+    const HASH_A = "a".repeat(64);
+    const HASH_B = "b".repeat(64);
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await prisma.message.deleteMany({ where: { spaceId } });
+      await prisma.moment.deleteMany({ where: { spaceId } });
+    });
+
+    it("checkDuplicates는 추억 중복(inMoments)과 채팅 재사용 가능 해시(reusableFromChat)를 구분한다", async () => {
+      await prisma.moment.create({
+        data: { spaceId, uploaderId: userAId, mediaUrl: `moments/${spaceId}/m1`, fileHash: HASH_A },
+      });
+      await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/c1`,
+          mediaSize: 1234,
+          fileHash: HASH_B,
+        },
+      });
+
+      const caller = await callerFor(userAId);
+      const res = await caller.moment.checkDuplicates({ hashes: [HASH_A, HASH_B] });
+      expect(res.inMoments).toEqual([HASH_A]);
+      expect(res.reusableFromChat).toEqual([HASH_B]);
+
+      // 중복 해시로 createUploadUrl을 부르면 레이트 리밋을 쓰지 않고 CONFLICT를 돌려준다.
+      await expect(
+        caller.moment.createUploadUrl({ contentType: "image/png", size: 100, fileHash: HASH_A }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    });
+
+    it("createFromSharedHash는 채팅에 이미 올라간 동일 해시 파일을 0바이트 재업로드 없이 추억에 공유 등록한다", async () => {
+      await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/shared-1`,
+          mediaSize: 2048,
+          fileHash: HASH_B,
+        },
+      });
+
+      const caller = await callerFor(userAId);
+      const created = await caller.moment.createFromSharedHash({
+        fileHash: HASH_B,
+        caption: "채팅에서 공유",
+      });
+      const stored = await prisma.moment.findUniqueOrThrow({ where: { id: created.id } });
+      expect(stored.mediaUrl).toBe(`messages/${spaceId}/shared-1`);
+      expect(stored.mediaSize).toBe(2048);
+      expect(stored.fileHash).toBe(HASH_B);
+
+      // 같은 해시를 다시 추억에 공유 등록하면 CONFLICT로 막고, 삭제 후에는 다시 올릴 수 있다.
+      await expect(caller.moment.createFromSharedHash({ fileHash: HASH_B })).rejects.toMatchObject({
+        code: "CONFLICT",
+      });
+
+      // 채팅 메시지가 여전히 같은 키를 참조 중이면 R2 삭제를 건너뛰고 추억 행만 지운다.
+      const r2Deleted: string[] = [];
+      const didDeleteShared = await deleteUploadIfUnreferenced(
+        stored.mediaUrl,
+        spaceId,
+        { momentId: stored.id },
+        prisma,
+        async (k) => {
+          r2Deleted.push(k);
+        },
+      );
+      expect(didDeleteShared).toBe(false);
+      expect(r2Deleted).toEqual([]);
+
+      await prisma.moment.delete({ where: { id: stored.id } });
+      const readded = await caller.moment.createFromSharedHash({ fileHash: HASH_B });
+      expect(readded.id).not.toBe(created.id);
+    });
+
+    it("QUOTA_BYPASS_EMAILS에 등록된 계정은 30개·1GB 한도를 넘어도 업로드 URL을 발급받는다", async () => {
+      const user = await prisma.user.findUniqueOrThrow({ where: { id: userAId } });
+      vi.stubEnv("QUOTA_BYPASS_EMAILS", user.email!);
+      await prisma.moment.createMany({
+        data: Array.from({ length: 30 }, (_, i) => ({
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/bypass-${i}`,
+          mediaSize: 50 * 1024 * 1024,
+        })),
+      });
+
+      const caller = await callerFor(userAId);
+      const { key } = await caller.moment.createUploadUrl({ contentType: "image/png", size: 1024 });
+      expect(key).toContain(spaceId);
+    });
   });
 });

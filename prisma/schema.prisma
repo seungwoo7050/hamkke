@@ -28,6 +28,10 @@ model Space {
   // 기억해 두어 두 사람이 따로 결제를 시작해도 같은 Customer를 쓰게 한다.
   stripeCustomerId String? @unique
 
+  // 저장 공간 부족 시 오래된 채팅 미디어(사진·영상·음성)를 자동 정리하는 옵트인 정책.
+  // 기억(Moment)과 텍스트 대화는 절대 건드리지 않는다.
+  autoPruneChatMedia Boolean @default(false)
+
   members        User[]
   messages       Message[]
   touches        Touch[]
@@ -145,6 +149,8 @@ model Message {
   content   String
   // image/voice/video의 R2 파일 크기(바이트) - 스페이스 저장 용량 상한 계산용. text는 null.
   mediaSize Int?
+  // 원본 파일의 SHA-256 해시(64자 hex) - 중복 업로드 감지 및 추억-채팅 R2 블롭 공유용.
+  fileHash  String?
   createdAt DateTime    @default(now())
   // 상대방이 읽은 시각. 2인 전용 Space라 수신자가 항상 1명이라 단일 필드로 충분.
   readAt    DateTime?
@@ -153,6 +159,7 @@ model Message {
   sender User  @relation(fields: [senderId], references: [id])
 
   @@index([spaceId, createdAt])
+  @@index([spaceId, fileHash])
 }
 
 // "생각하고 있어" 원탭 알림(PRD.md §3.2). 내용 없이 보낸 시각만 있으면 된다.
@@ -300,6 +307,8 @@ model Moment {
   mediaKind   MediaKind @default(image)
   // R2 파일 크기(바이트) - 스페이스 저장 용량 상한 계산용.
   mediaSize   Int?
+  // 원본 파일의 SHA-256 해시(64자 hex) - 중복 업로드 방지 및 채팅-추억 R2 블롭 공유용.
+  fileHash    String?
   caption     String?
   // EXIF/MP4 메타데이터 또는 사용자가 직접 보완한 촬영 시각·위치·원본 비율.
   takenAt     DateTime?
@@ -319,6 +328,7 @@ model Moment {
   @@index([spaceId, createdAt])
   @@index([spaceId, takenAt])
   @@index([spaceId, metadataScannedAt])
+  @@index([spaceId, fileHash])
 }
 
 // 기념일 트래커(PRD.md §3.4). recurring이 true면 매년 같은 월/일에 반복되는

@@ -35,6 +35,46 @@ export async function isPremiumSpace(spaceId: string, db: Db = prisma) {
   return subscription?.status === "active";
 }
 
+/**
+ * 쉼표로 구분된 QUOTA_BYPASS_EMAILS 환경변수를 정규화해 반환한다.
+ * 비어 있으면 빈 배열을 돌려줘 일반 요청에서 불필요한 DB 조회를 막는다.
+ */
+export function parseQuotaBypassEmails(raw = process.env.QUOTA_BYPASS_EMAILS): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  for (const part of raw.split(",")) {
+    const email = part.trim().toLowerCase();
+    if (email) seen.add(email);
+  }
+  return [...seen];
+}
+
+/**
+ * 스페이스 멤버 중 한 명이라도 QUOTA_BYPASS_EMAILS에 포함되면
+ * 해당 커플 공간(Space) 전체에 저장 용량·추억·캡슐·만남 지도 무제한 권한을 부여한다.
+ */
+export async function isUnlimitedSpace(spaceId: string, db: Db = prisma) {
+  const emails = parseQuotaBypassEmails();
+  if (emails.length === 0) return false;
+  const hit = await db.user.findFirst({
+    where: {
+      spaceId,
+      OR: emails.map((email) => ({ email: { equals: email, mode: "insensitive" } })),
+    },
+    select: { id: true },
+  });
+  return Boolean(hit);
+}
+
+/** 스페이스의 실제 유료 구독 여부(premium)와 테스트/운영 무제한 우회 여부(unlimited). */
+export async function getSpaceEntitlement(spaceId: string, db: Db = prisma) {
+  const [premium, unlimited] = await Promise.all([
+    isPremiumSpace(spaceId, db),
+    isUnlimitedSpace(spaceId, db),
+  ]);
+  return { premium, unlimited };
+}
+
 // 무료 한도의 "예약 캡슐" = 열리는 때가 아직 오지 않은 캡슐. deliveredAt(상대가
 // 처음 열어 본 시각)으로 세면 때가 지났어도 상대가 앱을 열기 전까지 한도를
 // 차지한다. 게이팅(capsule.create)과 사용량 표시(billing.usage)가 함께 쓴다.

@@ -36,3 +36,9 @@ export function mediaKindOf(contentType: string): "image" | "video" | null {
 // 버려졌다. 말소리는 64kbps(Opus)로 충분하고, 상한에 이르면 녹음을 멈추고 보낸다.
 export const VOICE_BITS_PER_SECOND = 64_000;
 export const MAX_VOICE_SECONDS = 5 * 60;
+
+/** 카카오톡·WhatsApp 표준에 맞춘 1회 다중 업로드 최대 개수. */
+export const MAX_BATCH_UPLOAD_COUNT = 30;
+
+/** Web Crypto SHA-256 소문자 64자 hex 형식. */
+export const FILE_HASH_REGEX = /^[0-9a-f]{64}$/;

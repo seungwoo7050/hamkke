@@ -6,6 +6,8 @@ import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasR2 } from "@/test/services";
 import { prisma } from "@/lib/prisma";
+import { REQUEST_LIMITS } from "@/server/request-limits";
+import { reclaimStorageIfNeeded, storageUsage } from "@/server/storage-quota";
 import { createCallerFactory } from "../init";
 import { appRouter } from "./_app";
 
@@ -561,8 +563,8 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
       await expect((await callerFor(userBId)).chat.send({ content: "안녕" })).resolves.toBeTruthy();
     });
 
-    it("업로드 주소는 대화·사진을 합쳐 10분에 30개까지만 발급한다", async () => {
-      await seedHits("upload.url", userAId, 30);
+    it("업로드 주소는 대화·사진을 합쳐 10분 상한까지만 발급한다", async () => {
+      await seedHits("upload.url", userAId, REQUEST_LIMITS.uploadUrl[0].max);
       const caller = await callerFor(userAId);
       await expect(
         caller.chat.createImageUploadUrl({ contentType: "image/png", size: 1 }),
@@ -582,6 +584,167 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
       expect(
         await prisma.rateLimitHit.count({ where: { bucket: "upload.url", subject: userAId } }),
       ).toBe(2);
+    });
+  });
+
+  describe("메시지 삭제 · 0바이트 공유 전송 · 2단계 자동 정리(추억 보호)", () => {
+    const GB = 1024 * 1024 * 1024;
+    const HASH_SHARED = "c".repeat(64);
+    const HASH_OTHER = "d".repeat(64);
+
+    afterEach(async () => {
+      await prisma.space.update({
+        where: { id: spaceId },
+        data: { autoPruneChatMedia: false },
+      });
+      await prisma.message.deleteMany({ where: { spaceId } });
+      await prisma.moment.deleteMany({ where: { spaceId } });
+    });
+
+    it("본인 텍스트 메시지는 삭제할 수 있고, 상대 메시지는 삭제되지 않는다", async () => {
+      const callerA = await callerFor(userAId);
+      const callerB = await callerFor(userBId);
+      const msgA = await callerA.chat.send({ content: "지울 메시지" });
+
+      // 상대(B)는 A의 메시지를 삭제할 수 없다.
+      const denied = await callerB.chat.delete({ id: msgA.id });
+      expect(denied).toEqual({ ok: true, deleted: false });
+      expect(await prisma.message.count({ where: { id: msgA.id } })).toBe(1);
+
+      // 본인(A)은 삭제할 수 있다.
+      const ok = await callerA.chat.delete({ id: msgA.id });
+      expect(ok).toEqual({ ok: true, deleted: true });
+      expect(await prisma.message.count({ where: { id: msgA.id } })).toBe(0);
+    });
+
+    it("sendSharedMedia는 추억에 있는 동일 SHA-256 파일을 추가 용량 없이 채팅으로 공유한다", async () => {
+      await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/origin-1`,
+          mediaKind: "image",
+          mediaSize: 5000,
+          fileHash: HASH_SHARED,
+        },
+      });
+
+      const caller = await callerFor(userAId);
+      const dup = await caller.chat.checkDuplicates({ hashes: [HASH_SHARED, HASH_OTHER] });
+      expect(dup).toEqual({ inChat: [], inMoments: [HASH_SHARED] });
+
+      const sent = await caller.chat.sendSharedMedia({ type: "image", fileHash: HASH_SHARED });
+      const stored = await prisma.message.findUniqueOrThrow({ where: { id: sent.id } });
+      expect(stored.content).toBe(`moments/${spaceId}/origin-1`);
+      expect(stored.fileHash).toBe(HASH_SHARED);
+      // 공유 키는 중복 집계하지 않으므로 총 사용량은 5000 그대로다.
+      expect(await storageUsage(spaceId)).toEqual({ total: 5000, photos: 5000, chatOnly: 0 });
+
+      // 추억이 참조 중인 상태에서 채팅 메시지를 지워도 추억 행과 R2는 안전하다.
+      const del = await caller.chat.delete({ id: sent.id });
+      expect(del).toEqual({ ok: true, deleted: true });
+      expect(await prisma.moment.count({ where: { spaceId } })).toBe(1);
+    });
+
+    it("autoPruneChatMedia가 켜져 있으면 1단계 무손실 추억 대체 -> 2단계 오래된 채팅 미디어 FIFO 순으로 정리하며 추억과 텍스트는 절대 건드리지 않는다", async () => {
+      await prisma.space.update({
+        where: { id: spaceId },
+        data: { autoPruneChatMedia: true },
+      });
+
+      // 추억 600MB (HASH_SHARED 포함)
+      await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/keep-moment`,
+          mediaKind: "image",
+          mediaSize: 600 * 1024 * 1024,
+          fileHash: HASH_SHARED,
+        },
+      });
+      // 텍스트 메시지(절대 삭제되면 안 됨)
+      const textMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "text",
+          content: "소중한 텍스트",
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      });
+      // 채팅 중복 미디어 200MB (HASH_SHARED -> 1단계에서 무손실 대체 대상)
+      const dupChatMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/dup-copy`,
+          mediaSize: 200 * 1024 * 1024,
+          fileHash: HASH_SHARED,
+          createdAt: new Date("2026-02-01T00:00:00.000Z"),
+        },
+      });
+      // 오래된 채팅 전용 미디어 150MB (2단계 FIFO 1순위)
+      const oldChatMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/old-chat`,
+          mediaSize: 150 * 1024 * 1024,
+          createdAt: new Date("2026-01-15T00:00:00.000Z"),
+        },
+      });
+      // 최신 채팅 전용 미디어 100MB (유지되어야 함)
+      const newChatMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/new-chat`,
+          mediaSize: 100 * 1024 * 1024,
+          createdAt: new Date("2026-03-01T00:00:00.000Z"),
+        },
+      });
+
+      // 총 1050MB 상태에서 250MB 신규 업로드를 위해 276MB 회수가 필요:
+      // 1단계에서 dup-copy(200MB) 무손실 대체 + 2단계에서 old-chat(150MB) FIFO 삭제 -> 350MB 회수!
+      const deletedR2Keys: string[] = [];
+      const res = await reclaimStorageIfNeeded(
+        spaceId,
+        250 * 1024 * 1024,
+        "ko",
+        prisma,
+        async (keys) => {
+          deletedR2Keys.push(...keys);
+          return keys.length;
+        },
+      );
+
+      expect(res.dedupedCount).toBe(1);
+      expect(res.prunedMessageIds).toEqual([oldChatMsg.id]);
+      expect(deletedR2Keys).toEqual([
+        `messages/${spaceId}/dup-copy`,
+        `messages/${spaceId}/old-chat`,
+      ]);
+
+      // dupChatMsg는 삭제되지 않고 추억 키로 무손실 대체됐다!
+      const updatedDup = await prisma.message.findUniqueOrThrow({ where: { id: dupChatMsg.id } });
+      expect(updatedDup.content).toBe(`moments/${spaceId}/keep-moment`);
+      // 텍스트, 최신 채팅 미디어, 추억은 모두 그대로 보존!
+      expect(await prisma.message.findUnique({ where: { id: textMsg.id } })).not.toBeNull();
+      expect(await prisma.message.findUnique({ where: { id: newChatMsg.id } })).not.toBeNull();
+      expect(await prisma.moment.count({ where: { spaceId } })).toBe(1);
+      // 총 용량은 600MB(추억+공유채팅) + 100MB(최신채팅) = 700MB로 줄었다.
+      expect((await storageUsage(spaceId)).total).toBe(700 * 1024 * 1024);
+
+      // 추억만으로 이미 한도를 초과하는 요청(600MB + 500MB > 1GB)은 채팅을 지우지 않고 즉시 거부!
+      const beforeReject = await prisma.message.count({ where: { spaceId } });
+      await expect(
+        reclaimStorageIfNeeded(spaceId, GB - 500 * 1024 * 1024, "ko", prisma, async () => 0),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(await prisma.message.count({ where: { spaceId } })).toBe(beforeReject);
     });
   });
 });

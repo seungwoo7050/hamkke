@@ -1,20 +1,34 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { translator } from "@/i18n/server";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
-import { IMAGE_TYPES, MAX_UPLOAD_BYTES, VIDEO_TYPES } from "@/lib/upload-limits";
+import {
+  FILE_HASH_REGEX,
+  IMAGE_TYPES,
+  MAX_BATCH_UPLOAD_COUNT,
+  MAX_UPLOAD_BYTES,
+  VIDEO_TYPES,
+} from "@/lib/upload-limits";
 import { consumeOrThrow } from "@/server/rate-limit";
 import { chatMessageCheck, uploadUrlCheck } from "@/server/request-limits";
-import { assertStorageAvailable } from "@/server/storage-quota";
-import { newUploadKey, verifyUpload, withUploadRegistrationLock } from "@/server/uploads";
+import { assertStorageAvailable, reclaimStorageIfNeeded } from "@/server/storage-quota";
+import {
+  deleteUploadIfUnreferenced,
+  newUploadKey,
+  verifyUpload,
+  withUploadRegistrationLock,
+} from "@/server/uploads";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { runAfterResponse } from "@/server/after-response";
-import { assertNotDemoUser, replyAsDemoBotToChat } from "@/server/demo";
+import { assertNotDemoUser, isDemoEmail, replyAsDemoBotToChat } from "@/server/demo";
 import { router, spaceProcedure } from "../init";
 import type { TRPCContext } from "../context";
 import { reportError } from "@/lib/report-error";
 
 const ALLOWED_AUDIO_TYPES = ["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg"] as const;
+const fileHashSchema = z.string().regex(FILE_HASH_REGEX);
 
 type MediaType = "image" | "voice" | "video";
 
@@ -40,30 +54,48 @@ type SpaceCtx = {
   locale: TRPCContext["locale"];
 };
 
-async function createAndBroadcastMediaMessage(ctx: SpaceCtx, type: MediaType, key: string) {
+async function createAndBroadcastMediaMessage(
+  ctx: SpaceCtx,
+  type: MediaType,
+  key: string,
+  fileHash?: string,
+) {
   // 확인·옮기기·행 생성은 잠금 아래에서, 브로드캐스트·푸시는 잠금 밖에서.
-  const message = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
-    const { size, finalKey } = await verifyUpload(key, {
-      folder: "messages",
-      spaceId: ctx.space.id,
-      allowedTypes: MEDIA[type].types,
-      locale: ctx.locale,
-    });
-    await assertStorageAvailable(ctx.space.id, size, ctx.locale, tx);
-    await promoteUpload(key, finalKey);
-
-    return tx.message.create({
-      data: {
+  const { message, prunedMessageIds, dedupedCount } = await withUploadRegistrationLock(
+    ctx.space.id,
+    async (tx) => {
+      const { size, finalKey } = await verifyUpload(key, {
+        folder: "messages",
         spaceId: ctx.space.id,
-        senderId: ctx.session.user.id,
-        type,
-        content: finalKey,
-        mediaSize: size,
-      },
-    });
-  });
+        allowedTypes: MEDIA[type].types,
+        locale: ctx.locale,
+      });
+      const { dedupedCount, prunedMessageIds } = await reclaimStorageIfNeeded(
+        ctx.space.id,
+        size,
+        ctx.locale,
+        tx,
+      );
+      await promoteUpload(key, finalKey);
+
+      const created = await tx.message.create({
+        data: {
+          spaceId: ctx.space.id,
+          senderId: ctx.session.user.id,
+          type,
+          content: finalKey,
+          mediaSize: size,
+          fileHash: fileHash ?? null,
+        },
+      });
+      return { message: created, prunedMessageIds, dedupedCount };
+    },
+  );
   const content = await resolveContent(message);
 
+  if (prunedMessageIds.length > 0) {
+    await broadcastToSpace(ctx.space.id, "messages-deleted", { ids: prunedMessageIds });
+  }
   await broadcastToSpace(ctx.space.id, "message", { ...message, content });
 
   // 상대가 탭을 닫아뒀거나 백그라운드에 있어도 받을 수 있도록 푸시도 시도한다.
@@ -72,7 +104,12 @@ async function createAndBroadcastMediaMessage(ctx: SpaceCtx, type: MediaType, ke
     body: t(MEDIA[type].push),
   })).catch(reportError("push.chat"));
 
-  return { ...message, content };
+  return {
+    ...message,
+    content,
+    prunedChatMediaCount: prunedMessageIds.length,
+    dedupedChatMediaCount: dedupedCount,
+  };
 }
 
 export const chatRouter = router({
@@ -110,6 +147,32 @@ export const chatRouter = router({
       return message;
     }),
 
+  // 다중 선택 전송 전 채팅 내 기존 중복 및 추억에서 0바이트 공유 가능한 해시를 조회한다.
+  checkDuplicates: spaceProcedure
+    .input(z.object({ hashes: z.array(fileHashSchema).max(MAX_BATCH_UPLOAD_COUNT) }))
+    .query(async ({ ctx, input }) => {
+      const unique = [...new Set(input.hashes)];
+      if (unique.length === 0) return { inChat: [] as string[], inMoments: [] as string[] };
+      const [chatHits, momentHits] = await Promise.all([
+        prisma.message.findMany({
+          where: {
+            spaceId: ctx.space.id,
+            type: { in: ["image", "video"] },
+            fileHash: { in: unique },
+          },
+          select: { fileHash: true },
+        }),
+        prisma.moment.findMany({
+          where: { spaceId: ctx.space.id, fileHash: { in: unique } },
+          select: { fileHash: true },
+        }),
+      ]);
+      return {
+        inChat: [...new Set(chatHits.flatMap((m) => (m.fileHash ? [m.fileHash] : [])))],
+        inMoments: [...new Set(momentHits.flatMap((m) => (m.fileHash ? [m.fileHash] : [])))],
+      };
+    }),
+
   // R2에 직접 업로드할 presigned PUT URL 발급. 서버는 파일 바이트를
   // 거치지 않는다 - 클라이언트가 이 URL로 R2에 바로 PUT한다.
   createImageUploadUrl: spaceProcedure
@@ -117,11 +180,14 @@ export const chatRouter = router({
       z.object({
         contentType: z.enum(IMAGE_TYPES),
         size: z.number().int().positive().max(MAX_UPLOAD_BYTES.image),
+        fileHash: fileHashSchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       assertNotDemoUser(ctx.session.user.email, ctx.locale);
-      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
+      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale, prisma, {
+        allowAutoPrunePrecheck: true,
+      });
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);
       const uploadUrl = await createUploadUrl(key, input.contentType, input.size);
@@ -129,8 +195,10 @@ export const chatRouter = router({
     }),
 
   sendImage: spaceProcedure
-    .input(z.object({ key: z.string().min(1) }))
-    .mutation(({ ctx, input }) => createAndBroadcastMediaMessage(ctx, "image", input.key)),
+    .input(z.object({ key: z.string().min(1), fileHash: fileHashSchema.optional() }))
+    .mutation(({ ctx, input }) =>
+      createAndBroadcastMediaMessage(ctx, "image", input.key, input.fileHash),
+    ),
 
   createVoiceUploadUrl: spaceProcedure
     .input(
@@ -141,7 +209,9 @@ export const chatRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       assertNotDemoUser(ctx.session.user.email, ctx.locale);
-      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
+      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale, prisma, {
+        allowAutoPrunePrecheck: true,
+      });
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);
       const uploadUrl = await createUploadUrl(key, input.contentType, input.size);
@@ -158,11 +228,14 @@ export const chatRouter = router({
       z.object({
         contentType: z.enum(VIDEO_TYPES),
         size: z.number().int().positive().max(MAX_UPLOAD_BYTES.video),
+        fileHash: fileHashSchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       assertNotDemoUser(ctx.session.user.email, ctx.locale);
-      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale);
+      await assertStorageAvailable(ctx.space.id, input.size, ctx.locale, prisma, {
+        allowAutoPrunePrecheck: true,
+      });
       await consumeOrThrow(uploadUrlCheck(ctx.session.user.id), ctx.locale);
       const key = newUploadKey("messages", ctx.space.id);
       const uploadUrl = await createUploadUrl(key, input.contentType, input.size);
@@ -170,8 +243,91 @@ export const chatRouter = router({
     }),
 
   sendVideo: spaceProcedure
-    .input(z.object({ key: z.string().min(1) }))
-    .mutation(({ ctx, input }) => createAndBroadcastMediaMessage(ctx, "video", input.key)),
+    .input(z.object({ key: z.string().min(1), fileHash: fileHashSchema.optional() }))
+    .mutation(({ ctx, input }) =>
+      createAndBroadcastMediaMessage(ctx, "video", input.key, input.fileHash),
+    ),
+
+  // 스페이스 내 추억 또는 채팅에 이미 올라간 동일 SHA-256 미디어를 0바이트로 공유 전송한다.
+  sendSharedMedia: spaceProcedure
+    .input(z.object({ type: z.enum(["image", "video"]), fileHash: fileHashSchema }))
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      await consumeOrThrow(chatMessageCheck(ctx.session.user.id), ctx.locale);
+
+      const message = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
+        // 추억(Moment) 키를 우선 공유해 향후 채팅 정리 시에도 보호되는 원본을 참조하게 한다.
+        const momentSource = await tx.moment.findFirst({
+          where: { spaceId: ctx.space.id, fileHash: input.fileHash, mediaKind: input.type },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { mediaUrl: true, mediaSize: true },
+        });
+        const source = momentSource
+          ? { key: momentSource.mediaUrl, size: momentSource.mediaSize }
+          : await tx.message
+              .findFirst({
+                where: { spaceId: ctx.space.id, fileHash: input.fileHash, type: input.type },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                select: { content: true, mediaSize: true },
+              })
+              .then((m) => (m ? { key: m.content, size: m.mediaSize } : null));
+
+        if (!source) {
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: translator(ctx.locale)("errors.uploadNotFound"),
+          });
+        }
+
+        return tx.message.create({
+          data: {
+            spaceId: ctx.space.id,
+            senderId: ctx.session.user.id,
+            type: input.type,
+            content: source.key,
+            mediaSize: source.size,
+            fileHash: input.fileHash,
+          },
+        });
+      });
+
+      const content = await resolveContent(message);
+      await broadcastToSpace(ctx.space.id, "message", { ...message, content });
+      await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
+        title: "Hamkke",
+        body: t(MEDIA[input.type].push),
+      })).catch(reportError("push.chat"));
+
+      return { ...message, content, prunedChatMediaCount: 0, dedupedChatMediaCount: 0 };
+    }),
+
+  // 본인 메시지·첨부 삭제. 미디어는 다른 메시지·추억 참조가 0일 때만 R2 선삭제 후 DB 삭제.
+  delete: spaceProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    const deletedId = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
+      const message = await tx.message.findFirst({
+        where: { id: input.id, spaceId: ctx.space.id, senderId: ctx.session.user.id },
+        select: { id: true, type: true, content: true },
+      });
+      if (!message) return null;
+
+      if (message.type !== "text" && !isDemoEmail(ctx.session.user.email)) {
+        await deleteUploadIfUnreferenced(
+          message.content,
+          ctx.space.id,
+          { messageIds: [message.id] },
+          tx,
+        );
+      }
+      await tx.message.delete({ where: { id: message.id } });
+      return message.id;
+    });
+
+    if (deletedId) {
+      await broadcastToSpace(ctx.space.id, "message-deleted", { id: deletedId });
+      return { ok: true, deleted: true };
+    }
+    return { ok: true, deleted: false };
+  }),
 
   list: spaceProcedure
     .input(

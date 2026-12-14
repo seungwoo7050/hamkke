@@ -2,7 +2,12 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { bestTimes } from "@/lib/flight";
-import { countPendingCapsules, FREE_TIER_LIMITS, isPremiumOpen, isPremiumSpace } from "@/lib/plan";
+import {
+  countPendingCapsules,
+  FREE_TIER_LIMITS,
+  getSpaceEntitlement,
+  isPremiumOpen,
+} from "@/lib/plan";
 import { router, spaceProcedure } from "../init";
 import { translator } from "@/i18n/server";
 
@@ -68,7 +73,8 @@ export const capsuleRouter = router({
     if (input.deliverAt && input.deliverAt <= new Date()) {
       throw new TRPCError({ code: "BAD_REQUEST", message: t("errors.capsuleFuture") });
     }
-    if (!(await isPremiumSpace(ctx.space.id))) {
+    const { premium, unlimited } = await getSpaceEntitlement(ctx.space.id);
+    if (!premium && !unlimited) {
       const pendingCount = await countPendingCapsules(ctx.space.id);
       if (pendingCount >= FREE_TIER_LIMITS.activeCapsules) {
         throw new TRPCError({
