@@ -17,7 +17,7 @@
 | 함께한 곳 핀 (`FREE_TIER_LIMITS.meetupPins`) | **20개** | 무제한 | — |
 | 예약 타임캡슐 (`FREE_TIER_LIMITS.activeCapsules`) | **3개** | 무제한 | 미개봉(`deliverAt > now`) 기준 |
 | 단일 파일 상한 (`MAX_UPLOAD_BYTES`) | 이미지 10 MB / 음성 5 MB / 영상 100 MB | 동일 | SigV4 `ContentLength` 서명 바인딩 |
-| 1회 다중 업로드 (`MAX_BATCH_UPLOAD_COUNT`) | **최대 30개** | 동일 | 모바일 OOM·백그라운드 중단·서버 락 보호 |
+| 1회 다중 업로드 (`MAX_BATCH_UPLOAD_COUNT` / `MAX_MOMENT_BATCH_UPLOAD_COUNT`) | **채팅 30개 / 추억 90개** (30개씩 자동 분할) | 동일 | 채팅 확인 다이얼로그, 추억 Wake Lock·썸네일 24개 보호·서버 락 보호 |
 | 결제 게이트 (`PREMIUM_OPEN`) | 기본 `0` (비공개 무료 출시) | `1` 설정 시 결제 활성화 | 이미 활성 구독 중인 공간은 항상 혜택 유지 |
 | 운영·테스트 무제한 우회 (`QUOTA_BYPASS_EMAILS`) | — | 공간 전체 무제한 | 멤버 중 1명만 포함돼도 커플 양쪽 모두 적용 |
 
@@ -42,7 +42,7 @@
 - **고유 키 기준 집계 및 참조 카운트 삭제** (`src/server/storage-quota.ts`, `src/server/uploads.ts`): `GROUP BY k`로 공유 파일 중복 과금을 막고, 남은 참조가 0건일 때만 R2 객체를 삭제합니다.
 - **2단계 옵트인 채팅 자동 정리** (`Space.autoPruneChatMedia`): 추억과 텍스트 메시지는 영구 보호하면서 채팅 중복 키 무손실 치환 → 채팅 전용 미디어 FIFO 정리를 지원합니다.
 - **자동 정리 및 보관 주기**: 미등록 `pending/` 파일은 R2 1일 수명 주기 규칙으로 제거되며, 위치 스냅샷(`LocationPing`)은 7일(`LOCATION_PING_RETENTION_MS`), 위치 제공 기록(`LocationProvision`)은 시간당 1행 병합·186일 보관으로 DB 비대화를 제한합니다.
-- **서버리스 DB 풀 안정화 및 레이트리밋** (`src/lib/prisma.ts`, `src/server/request-limits.ts`): Vercel Prisma 풀 `max: 1`과 `uploadUrl`(10분 90회 / 일 500회), `anyMutation`(10분 600회)로 스크립트성 호출 폭주를 차단합니다.
+- **서버리스 DB 풀 안정화 및 레이트리밋** (`src/lib/prisma.ts`, `src/server/request-limits.ts`): Vercel Prisma 풀 `max: 1`과 `uploadUrl`(10분 120회 / 일 500회), `anyMutation`(10분 600회)로 스크립트성 호출 폭주를 차단합니다.
 
 ---
 
