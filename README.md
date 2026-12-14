@@ -35,12 +35,12 @@
 
 ## 주요 기능
 
-| 화면     | 하는 일                                                                                                                                                                                                                  |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **우리** | 두 사람의 지금을 한 장면으로 보여 줍니다. 서로의 현지 시각, 시간대에 따라 바뀌는 하늘, 날씨, 수면 추정("자고 있을 시간"), 둘 사이 거리                                                                                   |
-| **대화** | 자동 확장 멀티라인 입력창과 `+` 플로팅 메뉴(사진·영상, 녹음 취소·타이머가 포함된 음성 메시지, 터치)를 제공합니다. 읽음·입력 중 표시와 채팅 미디어 원본 뷰어, 스크롤 위치 보존을 지원합니다                               |
-| **기억** | 다가올 일(만남, 비행, 시작 연도·주년을 표기하는 기념일, 공유 캘린더, 타임캡슐)과 지나온 일(EXIF/MP4 메타데이터 추출·자연 비율 갤러리·원본 뷰어·미디어맵 동선을 지원하는 사진·영상, 만남 지도, 열린 캡슐, 지난 질문과 답) |
-| **시트** | 위치(지도, 위치 공유 시작)와 설정(내 이름 변경, 위치 공유 토글, 도착 알림 장소, 언어, 요금제와 사용량, 새 소식 팝업 재열람, 정책 문서, 탈퇴)                                                                             |
+| 화면     | 하는 일                                                                                                                                                                                                                                                           |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **우리** | 두 사람의 지금을 한 장면으로 보여 줍니다. 서로의 현지 시각, 시간대에 따라 바뀌는 하늘, 날씨, 수면 추정("자고 있을 시간"), 둘 사이 거리                                                                                                                            |
+| **대화** | 자동 확장 멀티라인 입력창(`.chat-scrollbar` 분리 래퍼)과 `+` 플로팅 메뉴(최대 30개 사진·영상 다중 전송, 녹음 취소·타이머가 포함된 음성 메시지, 터치)를 제공합니다. 읽음·입력 중 표시, 본인 메시지·첨부 삭제, 채팅 미디어 원본 뷰어, 스크롤 위치 보존을 지원합니다 |
+| **기억** | 다가올 일(만남, 비행, 시작 연도·주년을 표기하는 기념일, 공유 캘린더, 타임캡슐)과 지나온 일(최대 30개 다중 업로드·SHA-256 중복 방지·EXIF/MP4 메타데이터 추출·자연 비율 갤러리·원본 뷰어·미디어맵 동선을 지원하는 사진·영상, 만남 지도, 열린 캡슐, 지난 질문과 답)  |
+| **시트** | 위치(지도, 위치 공유 시작)와 설정(내 이름 변경, 위치 공유 토글, 도착 알림 장소, 언어, 요금제·저장 공간 분리 사용량·오래된 채팅 미디어 자동 정리 토글, 새 소식 팝업 재열람, 정책 문서, 탈퇴)                                                                       |
 
 - **생각하고 있어요**: 우리 탭의 핵심 버튼으로, 누르면 하트 채우기 모션과 햅틱이 반응하고 오늘 주고받은 횟수가 표시되며 받은 터치는 손글씨로 남습니다.
 - **상황 카드**: 오늘의 질문, D-day, 기념일, 도착한 캡슐, 비행 중 같은 상황을 우선순위대로 최대 두 장만 보여 줍니다. 만남이 가까워지면 장면 자체가 바뀝니다.
@@ -123,8 +123,9 @@ flowchart LR
 - **문제**: 최대 100MB 영상을 Vercel 서버리스 함수로 중계하면 페이로드와 타임아웃 한계에 걸립니다. 반대로 단순 Presigned PUT만 발급하면 1000B로 서명한 URL에 11MB 파일을 올리거나, `text/html` MIME 위조, 타 공간 객체 키 탈취, URL 선발급 후 동시 등록으로 무료 한도(30개, 1GB) 초과, 미등록 고아 파일 누적 문제가 발생합니다.
 - **해결**:
   - **SigV4 크기 바인딩과 직접 업로드**: [`src/lib/r2.ts`](src/lib/r2.ts)는 R2와 호환되지 않는 자동 체크섬을 끄고(`WHEN_REQUIRED`) `PutObjectCommand`에 `ContentLength`를 서명 바인딩합니다(사진 10MB, 음성 5MB, 영상 100MB). 클라이언트는 `ky`와 `p-retry`([`src/lib/upload-client.ts`](src/lib/upload-client.ts))로 직접 업로드합니다.
-  - **2단계 `pending/` 승격과 Advisory Lock 직렬화**: 업로드는 항상 임시 접두사 `pending/{folder}/{spaceId}/{uuid}`로 먼저 들어갑니다([`src/server/uploads.ts`](src/server/uploads.ts)). 등록 API([`moment.ts`](src/server/trpc/routers/moment.ts), [`chat.ts`](src/server/trpc/routers/chat.ts))는 `pg_advisory_xact_lock(hashtext('uploads:' + spaceId))` 안에서 ① 건수 한도 검사(`moment.ts` 30개 한도) ② 테넌트 경로 정규식 및 R2 `HeadObject` 실존/실제 크기/실제 MIME 검증 ③ 동일 트랜잭션 내 저장 용량 합계(`aggregate`) 검사([`storage-quota.ts`](src/server/storage-quota.ts)) ④ 정규 경로로 `CopyObject` + `DeleteObject` 승격 ⑤ DB 행 생성 순으로 처리합니다. 미등록 `pending/` 객체는 별도 크론 없이 R2 1일 수명 주기 규칙으로 정리되며, 조회는 1시간 만료 서명 GET URL만 허용합니다.
-- **검증**: 실제 R2 키 환경의 [`chat.test.ts`](src/server/trpc/routers/chat.test.ts)와 [`moment.test.ts`](src/server/trpc/routers/moment.test.ts)에서 4B 서명 URL에 4096B PUT 요청 시 HTTP 403 거절, 타 공간 키 거부, 30건 한도 동시 등록 직렬화 및 용량 한도(1GB/20GB) 차단, 삭제 후 R2 객체와 DB 행 동시 제거를 검증했습니다(구현 코드 [`moment.ts`](src/server/trpc/routers/moment.ts)는 R2 객체 선삭제 후 DB 행을 삭제합니다). (트레이드오프: 승격 직후 DB 커밋이 실패하면 정규 경로에 미참조 객체가 남을 수 있으며, 공간 탈퇴 시 접두사 일괄 삭제로 정리됩니다.)
+  - **2단계 `pending/` 승격, 다중 업로드 파이프라인 및 SHA-256 R2 공유**: 업로드는 항상 임시 접두사 `pending/{folder}/{spaceId}/{uuid}`로 먼저 들어갑니다([`src/server/uploads.ts`](src/server/uploads.ts)). 클라이언트는 최대 30개 선택 파일을 모바일 OOM 방지를 위해 순차 `computeFileSha256` 해싱한 뒤([`upload-client.ts`](src/lib/upload-client.ts)), [`runUploadQueue`](src/lib/upload-queue.ts)로 R2 PUT은 최대 3개 병렬·DB 등록은 직렬 1개로 파이프라이닝해 `pg_advisory_xact_lock(hashtext('uploads:' + spaceId))` 경합을 차단합니다. 등록 API([`moment.ts`](src/server/trpc/routers/moment.ts), [`chat.ts`](src/server/trpc/routers/chat.ts))는 ① 건수·중복 해시 검사(`moment`는 `CONFLICT`, 추억·채팅 교차 동일 해시는 `createFromSharedHash`/`sendSharedMedia` 0바이트 공유) ② 테넌트 경로 및 R2 `HeadObject` 실존/크기/MIME 검증 ③ 고유 R2 키 기준 중복 제거 스토리지 집계 및 옵트인 2단계 정리([`storage-quota.ts`](src/server/storage-quota.ts): 1단계 추억 동일 해시 무손실 대체 -> 2단계 추억·텍스트를 제외한 순수 채팅 미디어 FIFO 정리) ④ 정규 경로 승격 ⑤ DB 행 생성 순으로 처리합니다. 삭제(`moment.delete`, `chat.delete`)는 `deleteUploadIfUnreferenced`로 남은 참조가 0건일 때만 R2 객체를 선삭제합니다. 미등록 `pending/` 객체는 R2 1일 수명 주기 규칙으로 정리되며, 조회는 1시간 만료 서명 GET URL만 허용합니다.
+  - **공간 단위 무제한 우회 (`QUOTA_BYPASS_EMAILS`)**: 환경 변수에 등록된 이메일 사용자가 속한 공간(`Space`)은 두 사람 모두 저장 용량·추억·캡슐·만남 지도 한도를 우회합니다([`plan.ts`](src/lib/plan.ts)).
+- **검증**: 실제 R2 키 환경과 Postgres 통합 테스트([`chat.test.ts`](src/server/trpc/routers/chat.test.ts), [`moment.test.ts`](src/server/trpc/routers/moment.test.ts), [`plan.test.ts`](src/lib/plan.test.ts), [`upload-queue.test.ts`](src/lib/upload-queue.test.ts), [`billing-usage.test.ts`](src/server/trpc/routers/billing-usage.test.ts))에서 4B 서명 URL에 4096B PUT 요청 시 HTTP 403 거절, 타 공간 키 거부, 30건 한도 동시 등록 직렬화, SHA-256 중복 차단 및 0바이트 교차 공유, 참조 카운트 기반 R2 삭제, 2단계 무손실 대체·채팅 전용 FIFO 정리(추억·텍스트 무변경), 공간 단위 무제한 우회를 검증했습니다. (트레이드오프: 승격 직후 DB 커밋이 실패하면 정규 경로에 미참조 객체가 남을 수 있으며, 공간 탈퇴 시 접두사 일괄 삭제로 정리됩니다.)
 
 ### 3. 다계층 공간 격리(`spaceProcedure`, 전 테이블 RLS CI 가드) 및 이중 채널 Realtime
 
@@ -151,7 +152,7 @@ flowchart LR
 | ---------------- | --------------------------------------------------------------------------------------------------------------- |
 | 프레임워크       | Next.js 16 (App Router), React 19, TypeScript                                                                   |
 | API 및 상태      | tRPC v11, TanStack Query, Zod, Zustand, ky, p-retry                                                             |
-| DB 및 인증       | PostgreSQL (Supabase), Prisma 7 (모델 22개, 마이그레이션 34개), Auth.js, jose                                   |
+| DB 및 인증       | PostgreSQL (Supabase), Prisma 7 (모델 22개, 마이그레이션 35개), Auth.js, jose                                   |
 | 실시간 및 미디어 | Supabase Realtime (Broadcast, Presence), Cloudflare R2                                                          |
 | 결제 및 푸시     | Stripe, Google Play 한국 대체 결제 (Play Billing 9.1), FCM, Resend, Sentry                                      |
 | UI 및 다국어     | Tailwind CSS v4, shadcn/ui (Radix), Vaul, Sonner, Motion, next-intl, `@date-fns/tz`, `es-hangul`, react-leaflet |
@@ -168,7 +169,7 @@ messages/        한영 번역 사전 (ko.json, en.json)
 src/trpc/        tRPC 서버/클라이언트 및 QueryClient 설정
 src/data/        공항 좌표 데이터 (airports.json)
 src/legal/       개인정보처리방침, 이용약관, 위치기반서비스 약관
-prisma/          스키마 (22개 모델) 및 마이그레이션 (34개)
+prisma/          스키마 (22개 모델) 및 마이그레이션 (35개)
 android/         Capacitor 셸, 홈 화면 위젯 및 대체 결제 플러그인 (Kotlin)
 e2e/             Playwright 핵심 흐름 및 다국어 누락 검사
 ```
@@ -182,8 +183,8 @@ e2e/             Playwright 핵심 흐름 및 다국어 누락 검사
   - 결제 동시성, 웹훅 재조회, Play 보고: [`billing.test.ts`](src/server/trpc/routers/billing.test.ts), [`route.test.ts`](src/app/api/webhooks/stripe/route.test.ts), [`play-reporting.test.ts`](src/server/play-reporting.test.ts)
   - 2단계 업로드 및 용량 직렬화: [`moment.test.ts`](src/server/trpc/routers/moment.test.ts), [`chat.test.ts`](src/server/trpc/routers/chat.test.ts)
   - 페어링 경합, 레이트리밋, 계정 삭제, 위치 제공 기록: [`pairing.test.ts`](src/server/trpc/routers/pairing.test.ts), [`rate-limit.test.ts`](src/server/rate-limit.test.ts), [`account-deletion.test.ts`](src/server/account-deletion.test.ts), [`location-provision.test.ts`](src/server/location-provision.test.ts)
-- **순수 로직 단위 테스트 (Vitest)**: [`media-metadata.test.ts`](src/lib/media-metadata.test.ts), [`geocoding.test.ts`](src/lib/geocoding.test.ts), [`changelog.test.ts`](src/lib/changelog.test.ts), [`bcbp.test.ts`](src/lib/bcbp.test.ts), [`flight.test.ts`](src/lib/flight.test.ts), [`geofence.test.ts`](src/lib/geofence.test.ts), [`sentry-scrub.test.ts`](src/lib/sentry-scrub.test.ts), [`realtime-token.test.ts`](src/server/realtime-token.test.ts), [`moment-backfill.test.ts`](src/server/moment-backfill.test.ts)
-- **브라우저 E2E (Playwright)**: [`e2e/core-flow.spec.ts`](e2e/core-flow.spec.ts) (페어링, 채팅, 위치 공유, 내장 `stripe-sim.mjs` 기반 구독 시나리오), [`e2e/i18n.spec.ts`](e2e/i18n.spec.ts) (영어 및 pseudo-locale 한국어 0자 검사), [`e2e/polish.spec.ts`](e2e/polish.spec.ts), [`e2e/ux-improvements.spec.ts`](e2e/ux-improvements.spec.ts) (채팅 `+` 메뉴·멀티라인 입력, 기념일 연도 드롭다운·수정, 이름 변경, 계정 단위 패치노트 팝업)
+- **순수 로직 단위 테스트 (Vitest)**: [`media-metadata.test.ts`](src/lib/media-metadata.test.ts), [`upload-queue.test.ts`](src/lib/upload-queue.test.ts), [`upload-client.test.ts`](src/lib/upload-client.test.ts), [`plan.test.ts`](src/lib/plan.test.ts), [`geocoding.test.ts`](src/lib/geocoding.test.ts), [`changelog.test.ts`](src/lib/changelog.test.ts), [`bcbp.test.ts`](src/lib/bcbp.test.ts), [`flight.test.ts`](src/lib/flight.test.ts), [`geofence.test.ts`](src/lib/geofence.test.ts), [`sentry-scrub.test.ts`](src/lib/sentry-scrub.test.ts), [`realtime-token.test.ts`](src/server/realtime-token.test.ts), [`moment-backfill.test.ts`](src/server/moment-backfill.test.ts)
+- **브라우저 E2E (Playwright)**: [`e2e/core-flow.spec.ts`](e2e/core-flow.spec.ts) (페어링, 채팅, 위치 공유, 내장 `stripe-sim.mjs` 기반 구독 시나리오), [`e2e/i18n.spec.ts`](e2e/i18n.spec.ts) (영어 및 pseudo-locale 한국어 0자 검사), [`e2e/polish.spec.ts`](e2e/polish.spec.ts), [`e2e/ux-improvements.spec.ts`](e2e/ux-improvements.spec.ts) (채팅 스크롤바·`+` 메뉴·메시지 삭제, 다중 업로드·중복 제외·재시도, 기념일 연도 드롭다운·수정, 자동 정리 토글, 이름 변경, 계정 단위 패치노트 팝업)
 
 | 명령                                        | 하는 일                                                                           |
 | ------------------------------------------- | --------------------------------------------------------------------------------- |
