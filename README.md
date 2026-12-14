@@ -145,6 +145,7 @@ flowchart LR
 - **Redis 없는 레이트리밋, 양방향 페어링, 회원 탈퇴**: `pg_advisory_xact_lock` 기반 슬라이딩 윈도우와 선점 후 해제(Reserve-and-Release)로 초대코드 추측 동시 20건 요청을 정확히 5건 검사 + 15건 `429`로 제어하고([`pairing/rate-limit.ts`](src/server/pairing/rate-limit.ts)), 조건부 `UPDATE`로 동시 수락 및 양방향 코드 교착을 해소합니다([`pairing.ts`](src/server/trpc/routers/pairing.ts)). 계정 삭제는 Stripe 즉시 해지, R2 접두사 삭제, DB 연쇄 삭제 순으로 처리합니다([`account-deletion.ts`](src/server/account-deletion.ts)).
 - **위치정보법 준수 및 오류 스크러빙**: 위치 제공 기록은 `INSERT ... ON CONFLICT DO UPDATE`로 시간당 1행 병합(동시 10건 -> 1행)과 186일 쓰기 시점 정리, CAS 30일 묶음 고지를 구현했습니다([`location-provision.ts`](src/server/location-provision.ts)). 지오펜스는 정확도 필터와 `50m + accuracy` 히스테리시스를 적용하고([`geofence.ts`](src/lib/geofence.ts)), Sentry 전송 전 이메일, 메시지 본문, 좌표, 토큰을 재귀 제거합니다([`sentry-scrub.ts`](src/lib/sentry-scrub.ts)).
 - **비행 추정, 시간대, 한국어 조사**: 탑승권 바코드(IATA BCBP)는 브라우저에서 편명, 공항, 날짜만 추출하고 이름과 예약번호는 파기합니다([`boarding-pass-scan.tsx`](src/app/home/boarding-pass-scan.tsx), [`bcbp.ts`](src/lib/bcbp.ts)). 대권 경로와 날짜변경선 보정([`flight.ts`](src/lib/flight.ts)), `Intl.DateTimeFormat` 기반 시간대 검증과 `@date-fns/tz` 시차 및 수면 추정([`timezone.ts`](src/lib/timezone.ts)), `es-hangul` 기반 조사 처리([`josa.ts`](src/lib/josa.ts))를 순수 함수로 분리했습니다.
+- **상용 전환 비용 모델 및 단계적 인프라 확장**: 초기 무료 베타(`PREMIUM_OPEN=0`)는 Vercel Hobby·Supabase Free·R2 무료 10GB 조합으로 서버 고정비 0원으로 검증하고, 유료 오픈(`PREMIUM_OPEN=1`) 이후 커플 수(10~10,000쌍)·유료 전환율(2~7%)·무료 유저 부양 비용을 반영한 월 유지비, 권장 구독가(커플당 월 4,900원, BEP 유료 22~27커플), 인프라 증설 임계점을 [`docs/OPERATING_COST.md`](docs/OPERATING_COST.md)에 정리했습니다.
 
 ## 기술 스택 및 디렉터리 구조
 
@@ -171,6 +172,7 @@ src/data/        공항 좌표 데이터 (airports.json)
 src/legal/       개인정보처리방침, 이용약관, 위치기반서비스 약관
 prisma/          스키마 (22개 모델) 및 마이그레이션 (35개)
 android/         Capacitor 셸, 홈 화면 위젯 및 대체 결제 플러그인 (Kotlin)
+docs/            상용 전환 비용 모델 및 인프라 확장 가이드 (OPERATING_COST.md)
 e2e/             Playwright 핵심 흐름 및 다국어 누락 검사
 ```
 
