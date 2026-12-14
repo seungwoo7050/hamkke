@@ -41,11 +41,19 @@ import {
   LOCATION_SYNC_WINDOW_OPTIONS,
   type LocationSyncWindowMinutes,
 } from "@/lib/moment-location-sync";
-import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
-import { runUploadQueue } from "@/lib/upload-queue";
+import {
+  acquireScreenWakeLock,
+  computeFileSha256,
+  putToPresignedUrl,
+  validateMediaFile,
+} from "@/lib/upload-client";
+import { chunkArray, runChunkedUploadQueue } from "@/lib/upload-queue";
 import {
   IMAGE_TYPES,
   MAX_BATCH_UPLOAD_COUNT,
+  MAX_MOMENT_BATCH_UPLOAD_COUNT,
+  MAX_MOMENT_PREVIEW_THUMBS,
+  MOMENT_BATCH_CHUNK_SIZE,
   VIDEO_TYPES,
   type ImageType,
   type VideoType,
@@ -859,6 +867,11 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     excluded: number;
   } | null>(null);
   const [preparing, setPreparing] = useState(false);
+  const [preparingProgress, setPreparingProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [activeChunk, setActiveChunk] = useState<{ current: number; total: number } | null>(null);
   const [caption, setCaption] = useState("");
   const [takenDate, setTakenDate] = useState<string>("");
   const [exactTakenAt, setExactTakenAt] = useState<Date | null>(null);
@@ -898,9 +911,9 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     e.target.value = "";
     if (picked.length === 0) return;
 
-    const remainingSlots = MAX_BATCH_UPLOAD_COUNT - items.length;
+    const remainingSlots = MAX_MOMENT_BATCH_UPLOAD_COUNT - items.length;
     if (remainingSlots <= 0) {
-      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
+      toast(t("batchLimitNotice", { max: MAX_MOMENT_BATCH_UPLOAD_COUNT }));
       return;
     }
 
@@ -914,7 +927,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
           picked: files.length,
           kept,
           excluded,
-          max: MAX_BATCH_UPLOAD_COUNT,
+          max: MAX_MOMENT_BATCH_UPLOAD_COUNT,
         }),
       );
       files = files.slice(0, remainingSlots);
@@ -944,23 +957,29 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     if (validEntries.length === 0) return;
 
     setPreparing(true);
+    setPreparingProgress({ done: 0, total: validEntries.length });
     try {
       const existingHashes = new Set(items.flatMap((it) => (it.fileHash ? [it.fileHash] : [])));
       const prepared: Array<Omit<MomentQueueItem, "status" | "reusableFromChat">> = [];
       let intraDupCount = 0;
 
-      // 모바일 메모리 피크를 단일 파일로 묶기 위해 SHA-256과 EXIF/MP4 추출을 순차 실행한다.
+      // 모바일 메모리 피크를 단일 파일로 묶기 위해 SHA-256과 EXIF/MP4 추출을 순차 실행하고,
+      // 썸네일 ObjectURL은 앞 MAX_MOMENT_PREVIEW_THUMBS(24)개까지만 생성한다.
       for (let i = 0; i < validEntries.length; i++) {
         const entry = validEntries[i]!;
         const fileHash = await computeFileSha256(entry.file);
+        setPreparingProgress({ done: i + 1, total: validEntries.length });
         if (fileHash && existingHashes.has(fileHash)) {
           intraDupCount++;
           continue;
         }
         if (fileHash) existingHashes.add(fileHash);
         const meta = await extractMediaMetadata(entry.file);
-        const previewUrl =
-          entry.kind === "image" || (items.length === 0 && validEntries.length === 1)
+        const slotIndex = items.length + prepared.length;
+        const canPreview = slotIndex < MAX_MOMENT_PREVIEW_THUMBS;
+        const previewUrl = !canPreview
+          ? null
+          : entry.kind === "image" || (items.length === 0 && validEntries.length === 1)
             ? (() => {
                 const u = URL.createObjectURL(entry.file);
                 objectUrlsRef.current.add(u);
@@ -988,13 +1007,15 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       }
 
       const hashes = prepared.flatMap((p) => (p.fileHash ? [p.fileHash] : []));
-      let inMomentsSet = new Set<string>();
-      let reusableSet = new Set<string>();
+      const inMomentsSet = new Set<string>();
+      const reusableSet = new Set<string>();
       if (hashes.length > 0) {
         try {
-          const dup = await trpcClient.moment.checkDuplicates.query({ hashes });
-          inMomentsSet = new Set(dup.inMoments);
-          reusableSet = new Set(dup.reusableFromChat);
+          for (const hashChunk of chunkArray(hashes, MAX_BATCH_UPLOAD_COUNT)) {
+            const dup = await trpcClient.moment.checkDuplicates.query({ hashes: hashChunk });
+            for (const h of dup.inMoments) inMomentsSet.add(h);
+            for (const h of dup.reusableFromChat) reusableSet.add(h);
+          }
         } catch {
           // 사전 조회 실패 시 서버 등록 단계에서 중복 검증을 수행한다.
         }
@@ -1031,6 +1052,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       }
     } finally {
       setPreparing(false);
+      setPreparingProgress(null);
     }
   }
 
@@ -1051,6 +1073,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     if (targets.length === 0) return;
 
     setUploading(true);
+    setActiveChunk(null);
     let succeededCount = 0;
     let failedCount = 0;
     let totalPruned = 0;
@@ -1062,9 +1085,23 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         : `${takenDate}T12:00:00.000Z`
       : null;
 
+    const releaseWakeLock = await acquireScreenWakeLock();
     try {
-      const results = await runUploadQueue(targets, {
+      const results = await runChunkedUploadQueue(targets, {
+        chunkSize: MOMENT_BATCH_CHUNK_SIZE,
         concurrency: 3,
+        onChunkStart: (chunkIdx, totalChunks) => {
+          setActiveChunk({ current: chunkIdx + 1, total: totalChunks });
+        },
+        onChunkComplete: (
+          _chunkIdx: number,
+          totalChunks: number,
+          chunkResults: ReadonlyArray<{ ok: boolean }>,
+        ) => {
+          if (totalChunks > 1 && chunkResults.some((r) => r.ok)) {
+            onCreated();
+          }
+        },
         onStatus: (idx, phase, err) => {
           const id = targets[idx]!.id;
           setItems((prev) =>
@@ -1170,7 +1207,9 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         toast.error(t("batchPartialFailed", { succeeded: succeededCount, failed: failedCount }));
       }
     } finally {
+      await releaseWakeLock();
       setUploading(false);
+      setActiveChunk(null);
     }
   }
 
@@ -1214,10 +1253,20 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
             ) : (
               <ImagePlus className="size-5" />
             )}
-            {preparing ? t("preparingFiles") : t("choose")}
+            {preparing
+              ? preparingProgress && preparingProgress.total > 1
+                ? t("preparingFilesProgress", {
+                    done: preparingProgress.done,
+                    total: preparingProgress.total,
+                  })
+                : t("preparingFiles")
+              : t("choose")}
           </Button>
           <p className="text-muted-foreground text-center text-xs">
-            {t("batchLimitHint", { max: MAX_BATCH_UPLOAD_COUNT })}
+            {t("batchLimitHint", {
+              max: MAX_MOMENT_BATCH_UPLOAD_COUNT,
+              chunk: MOMENT_BATCH_CHUNK_SIZE,
+            })}
           </p>
         </div>
       ) : (
@@ -1229,7 +1278,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                   picked: overflowNotice.picked,
                   kept: overflowNotice.kept,
                   excluded: overflowNotice.excluded,
-                  max: MAX_BATCH_UPLOAD_COUNT,
+                  max: MAX_MOMENT_BATCH_UPLOAD_COUNT,
                 })}
               </span>
               <button
@@ -1302,11 +1351,24 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
             </div>
           ) : (
             <div className="flex flex-col gap-2">
+              {items.length > MOMENT_BATCH_CHUNK_SIZE && (
+                <div className="bg-muted/70 border-border rounded-lg border px-3 py-2 text-xs">
+                  <p className="text-foreground leading-relaxed">
+                    {t("autoSplitNotice", {
+                      chunk: MOMENT_BATCH_CHUNK_SIZE,
+                      chunks: Math.ceil(items.length / MOMENT_BATCH_CHUNK_SIZE),
+                    })}
+                  </p>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs">
                 <span className="text-foreground font-medium">
-                  {t("selectedCount", { count: items.length, max: MAX_BATCH_UPLOAD_COUNT })}
+                  {t("selectedCount", {
+                    count: items.length,
+                    max: MAX_MOMENT_BATCH_UPLOAD_COUNT,
+                  })}
                 </span>
-                {items.length < MAX_BATCH_UPLOAD_COUNT && (
+                {items.length < MAX_MOMENT_BATCH_UPLOAD_COUNT && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -1320,7 +1382,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                 )}
               </div>
               <div className="chat-scrollbar grid max-h-56 grid-cols-3 gap-2 overflow-y-auto pr-1">
-                {items.map((item) => (
+                {items.slice(0, MAX_MOMENT_PREVIEW_THUMBS).map((item) => (
                   <div
                     key={item.id}
                     className="border-border bg-muted relative flex aspect-square flex-col items-center justify-center overflow-hidden rounded-lg border"
@@ -1383,6 +1445,14 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                   </div>
                 ))}
               </div>
+              {items.length > MAX_MOMENT_PREVIEW_THUMBS && (
+                <p className="text-muted-foreground text-xs">
+                  {t("previewTruncatedNotice", {
+                    count: items.length - MAX_MOMENT_PREVIEW_THUMBS,
+                    shown: MAX_MOMENT_PREVIEW_THUMBS,
+                  })}
+                </p>
+              )}
               {duplicateCount > 0 && (
                 <p className="text-muted-foreground text-xs">
                   {t("duplicateSkippedNotice", { count: duplicateCount })}
@@ -1518,10 +1588,17 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                 <ImagePlus className="size-5" />
               )}
               {uploading
-                ? t("batchUploadingAction", {
-                    done: doneCount,
-                    total: items.length - duplicateCount,
-                  })
+                ? activeChunk && activeChunk.total > 1
+                  ? t("batchChunkUploadingAction", {
+                      chunk: activeChunk.current,
+                      chunks: activeChunk.total,
+                      done: doneCount,
+                      total: items.length - duplicateCount,
+                    })
+                  : t("batchUploadingAction", {
+                      done: doneCount,
+                      total: items.length - duplicateCount,
+                    })
                 : uploadableCount > 1
                   ? t("batchUploadAction", { count: uploadableCount })
                   : t("uploadAction")}

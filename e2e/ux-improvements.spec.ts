@@ -306,9 +306,10 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   expect(lightboxOnTop).toBe(true);
   await page.keyboard.press("Escape");
 
-  // 사진·영상 다중 업로드(중복 제외 + 일부 실패 후 실패 항목 재시도) UI 검증.
+  // 사진·영상 다중 업로드(35개 자동 분할 안내·썸네일 상한 + 중복 제외·일부 실패 후 실패 항목 재시도) UI 검증.
   let uploadSeq = 0;
   let failedOnce = false;
+  const checkDupChunkSizes: number[] = [];
   await page.route("**/api/trpc/moment.checkDuplicates*", async (route) => {
     const url = new URL(route.request().url());
     const isBatch = url.searchParams.get("batch") === "1";
@@ -317,8 +318,9 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
       json?: { hashes?: string[] };
     };
     const hashes = (isBatch ? parsed["0"]?.json?.hashes : parsed.json?.hashes) ?? [];
-    // 두 번째 파일 해시를 이미 올라간 중복 파일로 응답한다.
-    const dupHash = hashes[1] ? [hashes[1]] : [];
+    checkDupChunkSizes.push(hashes.length);
+    // 3개 파일 업로드 검증에서만 두 번째 파일 해시를 이미 올라간 중복 파일로 응답한다.
+    const dupHash = hashes.length === 3 && hashes[1] ? [hashes[1]] : [];
     const payload = {
       result: { data: { json: { inMoments: dupHash, reusableFromChat: [] } } },
     };
@@ -382,15 +384,33 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     });
   });
 
+  // 35개 선택 시 최대 90개 한도로 전부 수용하고, checkDuplicates를 30+5 청크로 호출하며
+  // 30개씩 자동 분할 고지 배너와 앞 24개 썸네일 메모리 보호 요약을 표시한다.
   await page.getByRole("button", { name: "사진·영상 올리기" }).click();
-  const momentDrawer = page.getByRole("dialog", { name: "사진·영상 올리기" });
+  let momentDrawer = page.getByRole("dialog", { name: "사진·영상 올리기" });
+  await expect(momentDrawer).toBeVisible();
+  const thirtyFiveFiles = Array.from({ length: 35 }, (_, i) => ({
+    name: `trip-${i + 1}.png`,
+    mimeType: "image/png",
+    buffer: Buffer.from(`png-trip-photo-${i + 1}`),
+  }));
+  await momentDrawer.locator('input[type="file"]').setInputFiles(thirtyFiveFiles);
+  await expect(momentDrawer.getByText("선택한 파일 35/90")).toBeVisible();
+  await expect(momentDrawer.getByText(/30개씩 2묶음으로 나눠 올려요/)).toBeVisible();
+  await expect(momentDrawer.getByText(/\+11개 더 선택됨/)).toBeVisible();
+  expect(checkDupChunkSizes).toEqual([30, 5]);
+  await page.keyboard.press("Escape");
+  await expect(momentDrawer).toBeHidden();
+
+  await page.getByRole("button", { name: "사진·영상 올리기" }).click();
+  momentDrawer = page.getByRole("dialog", { name: "사진·영상 올리기" });
   await expect(momentDrawer).toBeVisible();
   await momentDrawer.locator('input[type="file"]').setInputFiles([
     { name: "one.png", mimeType: "image/png", buffer: Buffer.from("png-one-111") },
     { name: "dup.png", mimeType: "image/png", buffer: Buffer.from("png-dup-222") },
     { name: "retry.png", mimeType: "image/png", buffer: Buffer.from("png-retry-333") },
   ]);
-  await expect(momentDrawer.getByText("선택한 파일 3/30")).toBeVisible();
+  await expect(momentDrawer.getByText("선택한 파일 3/90")).toBeVisible();
   await expect(
     momentDrawer.getByText("이미 추억에 올라간 파일 1개는 자동으로 제외해요"),
   ).toBeVisible();

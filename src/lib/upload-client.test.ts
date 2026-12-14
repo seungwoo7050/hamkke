@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "./upload-client";
-import { FILE_HASH_REGEX, MAX_BATCH_UPLOAD_COUNT, MAX_UPLOAD_BYTES } from "./upload-limits";
+import {
+  acquireScreenWakeLock,
+  computeFileSha256,
+  putToPresignedUrl,
+  validateMediaFile,
+} from "./upload-client";
+import {
+  FILE_HASH_REGEX,
+  MAX_BATCH_UPLOAD_COUNT,
+  MAX_MOMENT_BATCH_UPLOAD_COUNT,
+  MAX_MOMENT_PREVIEW_THUMBS,
+  MAX_UPLOAD_BYTES,
+} from "./upload-limits";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -82,5 +93,32 @@ describe("computeFileSha256", () => {
   it("crypto.subtle이 없는 비보안 컨텍스트에서는 예외 없이 null로 폴백한다", async () => {
     vi.stubGlobal("crypto", {});
     expect(await computeFileSha256(new Blob(["abc"]))).toBeNull();
+  });
+});
+
+describe("acquireScreenWakeLock / upload constants", () => {
+  it("추억 분할 업로드 상수가 90개·미리보기 상한 24개로 설정돼 있다", () => {
+    expect(MAX_MOMENT_BATCH_UPLOAD_COUNT).toBe(90);
+    expect(MAX_MOMENT_PREVIEW_THUMBS).toBe(24);
+  });
+
+  it("wakeLock 미지원 환경에서는 예외 없이 no-op 해제 함수를 돌려준다", async () => {
+    vi.stubGlobal("navigator", {});
+    const release = await acquireScreenWakeLock();
+    await expect(release()).resolves.toBeUndefined();
+  });
+
+  it("지원 환경에서는 screen wakeLock을 획득하고 해제 함수를 호출할 때 release한다", async () => {
+    const releaseMock = vi.fn(async () => {});
+    const requestMock = vi.fn(async () => ({ released: false, release: releaseMock }));
+    vi.stubGlobal("navigator", { wakeLock: { request: requestMock } });
+
+    const release = await acquireScreenWakeLock();
+    expect(requestMock).toHaveBeenCalledWith("screen");
+    await release();
+    expect(releaseMock).toHaveBeenCalledTimes(1);
+    // 멱등 해제 확인
+    await release();
+    expect(releaseMock).toHaveBeenCalledTimes(1);
   });
 });

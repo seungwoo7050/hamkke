@@ -37,8 +37,17 @@ export function mediaKindOf(contentType: string): "image" | "video" | null {
 export const VOICE_BITS_PER_SECOND = 64_000;
 export const MAX_VOICE_SECONDS = 5 * 60;
 
-/** 카카오톡·WhatsApp 표준에 맞춘 1회 다중 업로드 최대 개수. */
+/** 카카오톡·WhatsApp 표준에 맞춘 채팅 1회 전송 및 해시 조회 청크 최대 개수. */
 export const MAX_BATCH_UPLOAD_COUNT = 30;
+
+/** 추억 앨범 1회 선택 상한(30개씩 최대 3묶음 자동 분할 업로드). */
+export const MAX_MOMENT_BATCH_UPLOAD_COUNT = 90;
+
+/** 추억 앨범 자동 분할 업로드 1묶음 크기. */
+export const MOMENT_BATCH_CHUNK_SIZE = MAX_BATCH_UPLOAD_COUNT;
+
+/** 모바일 브라우저 OOM 방지를 위한 추억 업로드 미리보기 썸네일 상한. */
+export const MAX_MOMENT_PREVIEW_THUMBS = 24;
 
 /** Web Crypto SHA-256 소문자 64자 hex 형식. */
 export const FILE_HASH_REGEX = /^[0-9a-f]{64}$/;

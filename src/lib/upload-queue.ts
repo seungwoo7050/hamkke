@@ -60,3 +60,70 @@ export async function runUploadQueue<T, U, R>(
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return results;
 }
+
+/** 배열을 size 길이의 연속 청크로 분할한다. */
+export function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  if (items.length === 0) return [];
+  const step = Math.max(1, Math.floor(size));
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += step) {
+    out.push(items.slice(i, i + step));
+  }
+  return out;
+}
+
+/**
+ * 31~90개 대량 업로드를 chunkSize(기본 30)개씩 순차 묶음으로 분할해 실행한다.
+ * 각 묶음 안에서는 runUploadQueue(R2 병렬 3 × DB 등록 직렬 1)를 그대로 재사용하며,
+ * 콜백의 index는 원본 items 기준 전역 인덱스로 변환해 전달한다.
+ */
+export async function runChunkedUploadQueue<T, U, R>(
+  items: readonly T[],
+  options: {
+    chunkSize?: number;
+    concurrency?: number;
+    upload: (item: T, index: number) => Promise<U>;
+    register: (item: T, uploaded: U, index: number) => Promise<R>;
+    onStatus?: (index: number, phase: UploadQueuePhase, error?: unknown) => void;
+    onChunkStart?: (chunkIndex: number, totalChunks: number) => void;
+    onChunkComplete?: (
+      chunkIndex: number,
+      totalChunks: number,
+      results: QueueItemResult<NoInfer<R>>[],
+    ) => void;
+  },
+): Promise<QueueItemResult<R>[]> {
+  const {
+    chunkSize = 30,
+    concurrency = 3,
+    upload,
+    register,
+    onStatus,
+    onChunkStart,
+    onChunkComplete,
+  } = options;
+  if (items.length === 0) return [];
+
+  const chunks = chunkArray(items, chunkSize);
+  const allResults = new Array<QueueItemResult<R>>(items.length);
+  let offset = 0;
+
+  for (let c = 0; c < chunks.length; c++) {
+    const chunk = chunks[c]!;
+    const baseOffset = offset;
+    onChunkStart?.(c, chunks.length);
+    const chunkResults = await runUploadQueue(chunk, {
+      concurrency,
+      upload: (item, localIdx) => upload(item, baseOffset + localIdx),
+      register: (item, uploaded, localIdx) => register(item, uploaded, baseOffset + localIdx),
+      onStatus: (localIdx, phase, err) => onStatus?.(baseOffset + localIdx, phase, err),
+    });
+    for (let i = 0; i < chunkResults.length; i++) {
+      allResults[baseOffset + i] = chunkResults[i]!;
+    }
+    onChunkComplete?.(c, chunks.length, chunkResults);
+    offset += chunk.length;
+  }
+
+  return allResults;
+}

@@ -74,3 +74,71 @@ export async function computeFileSha256(file: Blob): Promise<string | null> {
     return null;
   }
 }
+
+type WakeLockSentinelLike = {
+  released?: boolean;
+  release(): Promise<void>;
+};
+
+type NavigatorWithWakeLock = Navigator & {
+  wakeLock?: {
+    request(type: "screen"): Promise<WakeLockSentinelLike>;
+  };
+};
+
+/**
+ * 대량 업로드 중 모바일 브라우저 화면이 자동으로 꺼져 전송이 중단되는 것을 완화하기 위해
+ * Screen Wake Lock API를 최선 노력으로 획득하고, 종료 시 정리하는 해제 함수를 반환한다.
+ * 미지원 브라우저·절전 모드 등에서는 예외 없이 no-op 해제 함수를 반환한다.
+ */
+export async function acquireScreenWakeLock(): Promise<() => Promise<void>> {
+  const nav = typeof navigator !== "undefined" ? (navigator as NavigatorWithWakeLock) : undefined;
+  const request = nav?.wakeLock?.request?.bind(nav.wakeLock);
+  if (!request) return async () => {};
+
+  let sentinel: WakeLockSentinelLike | null = null;
+  let active = true;
+
+  async function tryAcquire() {
+    if (!active || !request) return;
+    try {
+      sentinel = await request("screen");
+    } catch {
+      sentinel = null;
+    }
+  }
+
+  await tryAcquire();
+
+  const onVisibilityChange = () => {
+    if (
+      active &&
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      (!sentinel || sentinel.released)
+    ) {
+      void tryAcquire();
+    }
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  return async () => {
+    if (!active) return;
+    active = false;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    const current = sentinel;
+    sentinel = null;
+    if (current && !current.released) {
+      try {
+        await current.release();
+      } catch {
+        // 이미 OS가 해제한 경우 무시한다.
+      }
+    }
+  };
+}
