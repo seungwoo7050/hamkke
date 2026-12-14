@@ -3,6 +3,10 @@ import { z } from "zod";
 import { Prisma, type Moment as MomentRow } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { type Db, FREE_TIER_LIMITS, getSpaceEntitlement, isPremiumOpen } from "@/lib/plan";
+import {
+  DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
+  computeLocationSuggestions,
+} from "@/lib/moment-location-sync";
 import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
 import {
   FILE_HASH_REGEX,
@@ -428,6 +432,169 @@ export const momentRouter = router({
     await consumeOrThrow(momentScanCheck(ctx.space.id), ctx.locale);
     return scanSpaceMissingMoments({ spaceId: ctx.space.id });
   }),
+
+  // 비슷한 시각에 찍은 같은 스페이스의 위치 기록 사진(파트너 또는 본인)으로부터
+  // 위치가 비어 있는 사진·영상의 권장 위치를 계산해 반환한다.
+  locationSuggestions: spaceProcedure
+    .input(
+      z
+        .object({
+          windowMinutes: z
+            .union([z.literal(30), z.literal(60), z.literal(180)])
+            .default(DEFAULT_LOCATION_SYNC_WINDOW_MINUTES),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const windowMinutes = input?.windowMinutes ?? DEFAULT_LOCATION_SYNC_WINDOW_MINUTES;
+      const rows = await prisma.moment.findMany({
+        where: { spaceId: ctx.space.id, takenAt: { not: null } },
+        select: {
+          id: true,
+          uploaderId: true,
+          mediaUrl: true,
+          mediaKind: true,
+          takenAt: true,
+          lat: true,
+          lng: true,
+          placeName: true,
+          createdAt: true,
+        },
+      });
+      const hasAnyLocatedMoments = rows.some((r) => r.lat !== null && r.lng !== null);
+      const matched = computeLocationSuggestions(rows, windowMinutes);
+      if (matched.length === 0) {
+        return {
+          windowMinutes,
+          hasAnyLocatedMoments,
+          suggestions: [] as Array<{
+            momentId: string;
+            momentThumbUrl: string;
+            momentKind: "image" | "video";
+            momentTakenAt: Date;
+            momentUploaderId: string;
+            anchorId: string;
+            anchorThumbUrl: string;
+            anchorKind: "image" | "video";
+            anchorTakenAt: Date;
+            anchorUploaderId: string;
+            isFromPartner: boolean;
+            diffMinutes: number;
+            lat: number;
+            lng: number;
+            placeName: string | null;
+          }>,
+        };
+      }
+
+      const rowById = new Map(rows.map((r) => [r.id, r]));
+      const uniqueKeys = new Set<string>();
+      for (const s of matched) {
+        const target = rowById.get(s.momentId);
+        const anchor = rowById.get(s.anchorId);
+        if (target) uniqueKeys.add(target.mediaUrl);
+        if (anchor) uniqueKeys.add(anchor.mediaUrl);
+      }
+      const signedMap = new Map<string, string>();
+      await Promise.all(
+        [...uniqueKeys].map(async (key) => {
+          signedMap.set(key, await createDownloadUrl(key));
+        }),
+      );
+
+      const suggestions = matched.flatMap((s) => {
+        const target = rowById.get(s.momentId);
+        const anchor = rowById.get(s.anchorId);
+        if (!target || !anchor || !target.takenAt || !anchor.takenAt) return [];
+        return [
+          {
+            momentId: s.momentId,
+            momentThumbUrl: signedMap.get(target.mediaUrl) ?? "",
+            momentKind: target.mediaKind,
+            momentTakenAt: target.takenAt,
+            momentUploaderId: target.uploaderId,
+            anchorId: s.anchorId,
+            anchorThumbUrl: signedMap.get(anchor.mediaUrl) ?? "",
+            anchorKind: anchor.mediaKind,
+            anchorTakenAt: anchor.takenAt,
+            anchorUploaderId: s.anchorUploaderId,
+            isFromPartner: s.isFromPartner,
+            diffMinutes: s.diffMinutes,
+            lat: s.lat,
+            lng: s.lng,
+            placeName: s.placeName,
+          },
+        ];
+      });
+
+      return { windowMinutes, hasAnyLocatedMoments, suggestions };
+    }),
+
+  // 사용자가 확인한 권장 위치 항목만 비파괴적으로 적용한다(이미 위치가 있는 항목은 절대 덮어쓰지 않음).
+  applyLocationSuggestions: spaceProcedure
+    .input(
+      z.object({
+        items: z
+          .array(z.object({ momentId: z.string().min(1), anchorId: z.string().min(1) }))
+          .min(1)
+          .max(100),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+
+      const deduped = new Map<string, string>();
+      for (const item of input.items) {
+        if (!deduped.has(item.momentId)) {
+          deduped.set(item.momentId, item.anchorId);
+        }
+      }
+
+      const allIds = [...new Set([...deduped.keys(), ...deduped.values()])];
+
+      return prisma.$transaction(async (tx) => {
+        const rows = await tx.moment.findMany({
+          where: { spaceId: ctx.space.id, id: { in: allIds } },
+          select: { id: true, lat: true, lng: true, placeName: true },
+        });
+        const byId = new Map(rows.map((r) => [r.id, r]));
+
+        let applied = 0;
+        let skipped = 0;
+
+        for (const [momentId, anchorId] of deduped) {
+          if (momentId === anchorId) {
+            skipped++;
+            continue;
+          }
+          const target = byId.get(momentId);
+          const anchor = byId.get(anchorId);
+          if (
+            !target ||
+            !anchor ||
+            target.lat !== null ||
+            target.lng !== null ||
+            anchor.lat === null ||
+            anchor.lng === null
+          ) {
+            skipped++;
+            continue;
+          }
+
+          await tx.moment.update({
+            where: { id: target.id },
+            data: {
+              lat: anchor.lat,
+              lng: anchor.lng,
+              ...(target.placeName ? {} : { placeName: anchor.placeName }),
+            },
+          });
+          applied++;
+        }
+
+        return { applied, skipped };
+      });
+    }),
 
   // 미디어맵 및 촬영일 순 동선 표시용 - 위치가 기록된 항목 전체를 시간 오름차순으로 돌려준다.
   mapPoints: spaceProcedure.query(async ({ ctx }) => {

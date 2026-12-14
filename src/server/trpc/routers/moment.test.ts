@@ -582,4 +582,174 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
       expect(key).toContain(spaceId);
     });
   });
+
+  describe("시간 근접 위치 추천·동기화(locationSuggestions / applyLocationSuggestions)", () => {
+    it("파트너·본인의 시간 근접 위치 사진을 추천하고 비파괴적으로 적용하며 타 스페이스를 차단한다", async () => {
+      const partner = await prisma.user.create({
+        data: { email: `test-moment-sync-b-${randomUUID()}@example.com`, spaceId },
+      });
+      const otherSpace = await prisma.space.create({
+        data: {
+          status: "active",
+          inviteCode: randomUUID().slice(0, 6).toUpperCase(),
+          inviteCodeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      });
+      const outsider = await prisma.user.create({
+        data: {
+          email: `test-moment-sync-out-${randomUUID()}@example.com`,
+          spaceId: otherSpace.id,
+        },
+      });
+
+      try {
+        const [
+          partnerAnchor,
+          myMissingNear,
+          myMissingFar,
+          myAlreadyLocated,
+          myDateless,
+          outsiderAnchor,
+        ] = await Promise.all([
+          prisma.moment.create({
+            data: {
+              spaceId,
+              uploaderId: partner.id,
+              mediaUrl: `moments/${spaceId}/anchor.jpg`,
+              mediaKind: "image",
+              takenAt: new Date("2026-12-14T05:00:00.000Z"),
+              lat: 37.5446,
+              lng: 127.056,
+              placeName: "성수동 카페",
+            },
+          }),
+          prisma.moment.create({
+            data: {
+              spaceId,
+              uploaderId: userAId,
+              mediaUrl: `moments/${spaceId}/near.jpg`,
+              mediaKind: "image",
+              takenAt: new Date("2026-12-14T05:12:00.000Z"),
+              lat: null,
+              lng: null,
+            },
+          }),
+          prisma.moment.create({
+            data: {
+              spaceId,
+              uploaderId: userAId,
+              mediaUrl: `moments/${spaceId}/far.jpg`,
+              mediaKind: "image",
+              takenAt: new Date("2026-12-14T07:00:00.000Z"), // +120분 (60분 창 밖, 180분 창 안)
+              lat: null,
+              lng: null,
+            },
+          }),
+          prisma.moment.create({
+            data: {
+              spaceId,
+              uploaderId: userAId,
+              mediaUrl: `moments/${spaceId}/located.jpg`,
+              mediaKind: "image",
+              takenAt: new Date("2026-11-01T05:05:00.000Z"),
+              lat: 35.1796,
+              lng: 129.0756,
+              placeName: "기존 위치",
+            },
+          }),
+          prisma.moment.create({
+            data: {
+              spaceId,
+              uploaderId: userAId,
+              mediaUrl: `moments/${spaceId}/dateless.jpg`,
+              mediaKind: "image",
+              takenAt: null,
+              lat: null,
+              lng: null,
+            },
+          }),
+          prisma.moment.create({
+            data: {
+              spaceId: otherSpace.id,
+              uploaderId: outsider.id,
+              mediaUrl: `moments/${otherSpace.id}/other.jpg`,
+              mediaKind: "image",
+              takenAt: new Date("2026-12-14T05:00:00.000Z"),
+              lat: 40.7128,
+              lng: -74.006,
+              placeName: "뉴욕",
+            },
+          }),
+        ]);
+
+        const caller = await callerFor(userAId);
+
+        // 기본 60분 창: myMissingNear만 매칭(myMissingFar·myAlreadyLocated·myDateless 제외)
+        const res60 = await caller.moment.locationSuggestions({ windowMinutes: 60 });
+        expect(res60.hasAnyLocatedMoments).toBe(true);
+        expect(res60.suggestions).toHaveLength(1);
+        expect(res60.suggestions[0]).toMatchObject({
+          momentId: myMissingNear.id,
+          anchorId: partnerAnchor.id,
+          isFromPartner: true,
+          diffMinutes: 12,
+          lat: 37.5446,
+          lng: 127.056,
+          placeName: "성수동 카페",
+        });
+
+        // 180분 창: myMissingFar까지 포함
+        const res180 = await caller.moment.locationSuggestions({ windowMinutes: 180 });
+        expect(res180.suggestions.map((s) => s.momentId)).toEqual([
+          myMissingFar.id,
+          myMissingNear.id,
+        ]);
+
+        // 적용: 정상 대상(myMissingNear)은 적용, 이미 위치가 있는 대상(myAlreadyLocated)과 타 스페이스 기준(outsiderAnchor)은 건너뛴다.
+        const applied = await caller.moment.applyLocationSuggestions({
+          items: [
+            { momentId: myMissingNear.id, anchorId: partnerAnchor.id },
+            { momentId: myAlreadyLocated.id, anchorId: partnerAnchor.id },
+            { momentId: myMissingFar.id, anchorId: outsiderAnchor.id },
+          ],
+        });
+        expect(applied).toEqual({ applied: 1, skipped: 2 });
+
+        const [updatedNear, unchangedLocated, unchangedFar, unchangedDateless] = await Promise.all([
+          prisma.moment.findUniqueOrThrow({ where: { id: myMissingNear.id } }),
+          prisma.moment.findUniqueOrThrow({ where: { id: myAlreadyLocated.id } }),
+          prisma.moment.findUniqueOrThrow({ where: { id: myMissingFar.id } }),
+          prisma.moment.findUniqueOrThrow({ where: { id: myDateless.id } }),
+        ]);
+
+        expect(updatedNear.lat).toBe(37.5446);
+        expect(updatedNear.lng).toBe(127.056);
+        expect(updatedNear.placeName).toBe("성수동 카페");
+        expect(unchangedLocated.lat).toBe(35.1796);
+        expect(unchangedLocated.placeName).toBe("기존 위치");
+        expect(unchangedFar.lat).toBeNull();
+        expect(unchangedDateless.lat).toBeNull();
+      } finally {
+        await prisma.moment.deleteMany({ where: { spaceId: { in: [spaceId, otherSpace.id] } } });
+        await prisma.user.deleteMany({ where: { id: { in: [partner.id, outsider.id] } } });
+        await prisma.space.delete({ where: { id: otherSpace.id } });
+      }
+    });
+
+    it("데모 사용자는 위치 추천 일괄 적용을 호출할 수 없다", async () => {
+      const demoEmail = `demo-${randomUUID()}@demo.hamkke.local`;
+      const demoCaller = createCaller({
+        session: {
+          user: { id: userAId, spaceId, name: "데모", email: demoEmail, image: null },
+          expires: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        },
+        baseUrl: "http://localhost:3000",
+      });
+      await expect(
+        demoCaller.moment.applyLocationSuggestions({
+          items: [{ momentId: "m1", anchorId: "m2" }],
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+  });
 });

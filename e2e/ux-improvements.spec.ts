@@ -33,10 +33,25 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
 
   // '+' 플로팅 메뉴에 3개 액션(사진·영상 / 음성 녹음 / 생각하고 있어요)이 세로 1열로 뜬다.
   await page.getByRole("button", { name: "첨부 및 더보기" }).click();
-  await expect(page.getByRole("button", { name: "사진·영상 보내기" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /사진·영상 보내기/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "음성 메시지 녹음" })).toBeVisible();
   await expect(page.getByRole("button", { name: "생각하고 있어요 보내기" })).toBeVisible();
   await page.keyboard.press("Escape");
+
+  // 채팅에서 31개 이상 파일을 고르면 즉시 전송하지 않고 확인 다이얼로그를 띄운다(방안 A).
+  const thirtyOneFiles = Array.from({ length: 31 }, (_, i) => ({
+    name: `pic-${i + 1}.png`,
+    mimeType: "image/png",
+    buffer: Buffer.from(`png-overflow-${i + 1}`),
+  }));
+  await page.locator('input[type="file"]').setInputFiles(thirtyOneFiles);
+  const overflowDialog = page.getByRole("dialog", { name: "한 번에 최대 30개까지 보낼 수 있어요" });
+  await expect(overflowDialog).toBeVisible();
+  await expect(overflowDialog.getByText(/31개를 선택했어요/)).toBeVisible();
+  await expect(overflowDialog.getByRole("button", { name: "다시 선택하기" })).toBeVisible();
+  await expect(overflowDialog.getByRole("button", { name: "앞 30개만 보내기" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(overflowDialog).toBeHidden();
 
   // 멀티라인 textarea에 Shift+Enter로 여러 줄을 입력하고 전송한다.
   const input = page.getByPlaceholder("메시지");
@@ -169,7 +184,71 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     });
   });
 
+  let suggestionsApplied = false;
+  await page.route("**/api/trpc/moment.locationSuggestions*", async (route) => {
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const svgDataUrl =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='%23f2653a'/%3E%3C/svg%3E";
+    const payload = {
+      result: {
+        data: {
+          json: {
+            windowMinutes: 60,
+            hasAnyLocatedMoments: true,
+            suggestions: suggestionsApplied
+              ? []
+              : [
+                  {
+                    momentId: "moment-missing-1",
+                    momentThumbUrl: svgDataUrl,
+                    momentKind: "image",
+                    momentTakenAt: "2026-12-14T05:12:00.000Z",
+                    momentUploaderId: a.userId,
+                    anchorId: "moment-anchor-1",
+                    anchorThumbUrl: svgDataUrl,
+                    anchorKind: "image",
+                    anchorTakenAt: "2026-12-14T05:00:00.000Z",
+                    anchorUploaderId: b.userId,
+                    isFromPartner: true,
+                    diffMinutes: 12,
+                    lat: 37.5446,
+                    lng: 127.056,
+                    placeName: "성수동 카페",
+                  },
+                ],
+          },
+        },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+  await page.route("**/api/trpc/moment.applyLocationSuggestions*", async (route) => {
+    suggestionsApplied = true;
+    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
+    const payload = { result: { data: { json: { applied: 1, skipped: 0 } } } };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+
   await page.getByRole("tab", { name: /정보 미입력/ }).click();
+
+  // 같은 시간대 사진 위치 추천 카드(시간 범위 토글 + 일괄 적용) 확인.
+  await expect(page.getByText("같은 시간대 사진 위치 추천")).toBeVisible();
+  await expect(page.getByText("성수동 카페")).toBeVisible();
+  await expect(page.getByText(/지우 사진 · 12분 차이/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "30분" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "1시간" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "3시간" })).toBeVisible();
+  await page.getByRole("button", { name: "선택한 1건 위치 적용" }).click();
+  await expect(page.getByText("1건의 위치를 적용했어요")).toBeVisible();
+
   const scanBtn = page.getByRole("button", { name: "원본에서 자동 불러오기 (1)" });
   await expect(scanBtn).toBeVisible();
   await scanBtn.click();

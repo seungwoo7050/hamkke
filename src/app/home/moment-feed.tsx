@@ -8,6 +8,7 @@ import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
 import {
   AlertCircle,
+  ArrowRight,
   ArrowUpDown,
   Calendar,
   Check,
@@ -35,6 +36,11 @@ import { Input } from "@/components/ui/input";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
 import { extractMediaMetadata } from "@/lib/media-metadata";
+import {
+  DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
+  LOCATION_SYNC_WINDOW_OPTIONS,
+  type LocationSyncWindowMinutes,
+} from "@/lib/moment-location-sync";
 import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
 import { runUploadQueue } from "@/lib/upload-queue";
 import {
@@ -58,6 +64,8 @@ const LocationPickerMap = dynamic(
 const MomentMap = dynamic(() => import("./moment-map").then((m) => m.MomentMap), { ssr: false });
 
 type Moment = inferRouterOutputs<AppRouter>["moment"]["list"]["moments"][number];
+type LocationSuggestionItem =
+  inferRouterOutputs<AppRouter>["moment"]["locationSuggestions"]["suggestions"][number];
 type ViewMode = "gallery" | "map" | "missingMeta";
 type SortMode = "takenAt" | "createdAt";
 
@@ -119,6 +127,10 @@ export function MomentFeed() {
     index: number;
   } | null>(null);
   const [editing, setEditing] = useState<Moment | null>(null);
+  const [syncWindow, setSyncWindow] = useState<LocationSyncWindowMinutes>(
+    DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
+  );
+  const [excludedSuggestionIds, setExcludedSuggestionIds] = useState<Set<string>>(() => new Set());
 
   const filter = view === "missingMeta" ? "missingMeta" : "all";
   const listQuery = useInfiniteQuery(
@@ -130,6 +142,10 @@ export function MomentFeed() {
   const mapQuery = useQuery({
     ...trpc.moment.mapPoints.queryOptions(),
     enabled: view === "map",
+  });
+  const suggestionsQuery = useQuery({
+    ...trpc.moment.locationSuggestions.queryOptions({ windowMinutes: syncWindow }),
+    enabled: view === "missingMeta" || editing !== null,
   });
 
   function invalidateMoments() {
@@ -146,6 +162,18 @@ export function MomentFeed() {
     }),
   );
   const scanMutation = useMutation(trpc.moment.scanMissingMetadata.mutationOptions());
+  const applySuggestionsMutation = useMutation(
+    trpc.moment.applyLocationSuggestions.mutationOptions({
+      onSuccess: (res) => {
+        setExcludedSuggestionIds(new Set());
+        invalidateMoments();
+        if (res.applied > 0) {
+          toast(t("syncAppliedToast", { count: res.applied }));
+        }
+      },
+      onError: (err) => toast.error(err.message || t("syncApplyFailed")),
+    }),
+  );
   const [scanning, setScanning] = useState(false);
 
   const moments = useMemo(
@@ -154,6 +182,46 @@ export function MomentFeed() {
   );
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
   const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
+  const suggestions = useMemo(
+    () => suggestionsQuery.data?.suggestions ?? [],
+    [suggestionsQuery.data?.suggestions],
+  );
+  const selectedSuggestions = useMemo(
+    () => suggestions.filter((s) => !excludedSuggestionIds.has(s.momentId)),
+    [suggestions, excludedSuggestionIds],
+  );
+  const editingSuggestion = useMemo(
+    () => (editing ? (suggestions.find((s) => s.momentId === editing.id) ?? null) : null),
+    [editing, suggestions],
+  );
+
+  function syncWindowLabel(minutes: LocationSyncWindowMinutes) {
+    if (minutes === 30) return t("syncWindow30");
+    if (minutes === 180) return t("syncWindow180");
+    return t("syncWindow60");
+  }
+
+  function formatSyncSource(s: Pick<LocationSuggestionItem, "isFromPartner">) {
+    return s.isFromPartner ? t("syncFromPartner", { name: partnerName }) : t("syncFromMe");
+  }
+
+  function formatSyncDiff(s: Pick<LocationSuggestionItem, "diffMinutes">) {
+    return s.diffMinutes <= 0
+      ? t("syncDiffSameMinute")
+      : t("syncDiffMinutes", { minutes: s.diffMinutes });
+  }
+
+  function toggleSuggestion(momentId: string) {
+    setExcludedSuggestionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(momentId)) {
+        next.delete(momentId);
+      } else {
+        next.add(momentId);
+      }
+      return next;
+    });
+  }
 
   async function handleScanOriginals() {
     if (scanning) return;
@@ -333,6 +401,154 @@ export function MomentFeed() {
         </div>
       )}
 
+      {view === "missingMeta" && missingMetaCount > 0 && (
+        <p className="text-muted-foreground mb-3 text-xs leading-relaxed">{t("mobileGpsHint")}</p>
+      )}
+
+      {view === "missingMeta" &&
+        missingMetaCount > 0 &&
+        suggestionsQuery.data?.hasAnyLocatedMoments && (
+          <div className="border-border bg-muted/50 mb-3 flex flex-col gap-2.5 rounded-xl border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <MapPin className="text-primary size-4 shrink-0" />
+                <span className="text-foreground text-xs font-semibold">
+                  {t("syncBannerTitle")}
+                </span>
+              </div>
+              <div
+                className="flex items-center gap-1"
+                role="group"
+                aria-label={t("syncWindowLabel")}
+              >
+                {LOCATION_SYNC_WINDOW_OPTIONS.map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    aria-pressed={syncWindow === w}
+                    onClick={() => {
+                      setSyncWindow(w);
+                      setExcludedSuggestionIds(new Set());
+                    }}
+                    className={cn(
+                      "duration-fast ease-standard rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
+                      syncWindow === w
+                        ? "bg-primary text-primary-foreground font-semibold"
+                        : "bg-background text-muted-foreground hover:text-foreground border-border border",
+                    )}
+                  >
+                    {syncWindowLabel(w)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {suggestions.length === 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {t("syncEmptyWindow", { window: syncWindowLabel(syncWindow) })}
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-muted-foreground text-xs">{t("syncBannerDesc")}</p>
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-foreground text-[11px] font-medium underline underline-offset-2"
+                    onClick={() => {
+                      if (selectedSuggestions.length === suggestions.length) {
+                        setExcludedSuggestionIds(new Set(suggestions.map((s) => s.momentId)));
+                      } else {
+                        setExcludedSuggestionIds(new Set());
+                      }
+                    }}
+                  >
+                    {selectedSuggestions.length === suggestions.length
+                      ? t("syncDeselectAll")
+                      : t("syncSelectAll")}
+                  </button>
+                </div>
+
+                <div className="chat-scrollbar flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-1">
+                  {suggestions.map((s) => {
+                    const checked = !excludedSuggestionIds.has(s.momentId);
+                    const placeLabel =
+                      s.placeName?.trim() || `${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}`;
+                    return (
+                      <label
+                        key={s.momentId}
+                        className="bg-background/80 border-border/70 flex cursor-pointer items-center gap-2 rounded-lg border p-2 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSuggestion(s.momentId)}
+                          className="accent-primary size-4 shrink-0"
+                        />
+                        <div className="flex shrink-0 items-center gap-1">
+                          {s.momentKind === "video" ? (
+                            <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
+                              <Film className="size-4" />
+                            </span>
+                          ) : (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={s.momentThumbUrl}
+                              alt=""
+                              className="bg-muted size-9 rounded object-cover"
+                            />
+                          )}
+                          <ArrowRight className="text-muted-foreground size-3 shrink-0" />
+                          {s.anchorKind === "video" ? (
+                            <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
+                              <Film className="size-4" />
+                            </span>
+                          ) : (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={s.anchorThumbUrl}
+                              alt=""
+                              className="bg-muted size-9 rounded object-cover"
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-foreground truncate font-medium">{placeLabel}</p>
+                          <p className="text-muted-foreground truncate text-[11px]">
+                            {formatSyncSource(s)} · {formatSyncDiff(s)}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={selectedSuggestions.length === 0 || applySuggestionsMutation.isPending}
+                  onClick={() =>
+                    applySuggestionsMutation.mutate({
+                      items: selectedSuggestions.map((s) => ({
+                        momentId: s.momentId,
+                        anchorId: s.anchorId,
+                      })),
+                    })
+                  }
+                >
+                  {applySuggestionsMutation.isPending ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <MapPin className="size-4" />
+                  )}
+                  {applySuggestionsMutation.isPending
+                    ? t("syncApplying")
+                    : t("syncApplyAction", { count: selectedSuggestions.length })}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+
       {view === "map" ? (
         mapQuery.isPending ? (
           <LoadingRow />
@@ -435,6 +651,8 @@ export function MomentFeed() {
               <MomentEditForm
                 key={editing.id}
                 moment={editing}
+                suggestion={editingSuggestion}
+                partnerName={partnerName}
                 onDone={() => setEditing(null)}
                 onSaved={invalidateMoments}
               />
@@ -635,6 +853,11 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
   const [items, setItems] = useState<MomentQueueItem[]>([]);
+  const [overflowNotice, setOverflowNotice] = useState<{
+    picked: number;
+    kept: number;
+    excluded: number;
+  } | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [caption, setCaption] = useState("");
   const [takenDate, setTakenDate] = useState<string>("");
@@ -683,8 +906,20 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
 
     let files = picked;
     if (files.length > remainingSlots) {
-      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
+      const kept = remainingSlots;
+      const excluded = files.length - remainingSlots;
+      setOverflowNotice({ picked: files.length, kept, excluded });
+      toast(
+        t("batchOverflowNotice", {
+          picked: files.length,
+          kept,
+          excluded,
+          max: MAX_BATCH_UPLOAD_COUNT,
+        }),
+      );
       files = files.slice(0, remainingSlots);
+    } else {
+      setOverflowNotice(null);
     }
 
     const validEntries: Array<{
@@ -803,7 +1038,9 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     setItems((prev) => {
       const target = prev.find((it) => it.id === id);
       if (target) revokeItemUrl(target.previewUrl);
-      return prev.filter((it) => it.id !== id);
+      const next = prev.filter((it) => it.id !== id);
+      if (next.length === 0) setOverflowNotice(null);
+      return next;
     });
   }
 
@@ -965,21 +1202,46 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       />
 
       {items.length === 0 ? (
-        <Button
-          type="button"
-          size="lg"
-          disabled={uploading || preparing}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {preparing ? (
-            <Loader2 className="size-5 animate-spin" />
-          ) : (
-            <ImagePlus className="size-5" />
-          )}
-          {preparing ? t("preparingFiles") : t("choose")}
-        </Button>
+        <div className="flex flex-col gap-1.5">
+          <Button
+            type="button"
+            size="lg"
+            disabled={uploading || preparing}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {preparing ? (
+              <Loader2 className="size-5 animate-spin" />
+            ) : (
+              <ImagePlus className="size-5" />
+            )}
+            {preparing ? t("preparingFiles") : t("choose")}
+          </Button>
+          <p className="text-muted-foreground text-center text-xs">
+            {t("batchLimitHint", { max: MAX_BATCH_UPLOAD_COUNT })}
+          </p>
+        </div>
       ) : (
         <>
+          {overflowNotice && (
+            <div className="bg-muted/70 border-border flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+              <span className="text-muted-foreground">
+                {t("batchOverflowNotice", {
+                  picked: overflowNotice.picked,
+                  kept: overflowNotice.kept,
+                  excluded: overflowNotice.excluded,
+                  max: MAX_BATCH_UPLOAD_COUNT,
+                })}
+              </span>
+              <button
+                type="button"
+                aria-label={t("removeFile")}
+                onClick={() => setOverflowNotice(null)}
+                className="text-muted-foreground hover:text-foreground shrink-0"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          )}
           {singleItem ? (
             <div className="bg-muted relative flex max-h-56 justify-center overflow-hidden rounded-lg">
               {singleItem.kind === "video" && singleItem.previewUrl ? (
@@ -1273,10 +1535,14 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
 
 function MomentEditForm({
   moment,
+  suggestion,
+  partnerName,
   onDone,
   onSaved,
 }: {
   moment: Moment;
+  suggestion: LocationSuggestionItem | null;
+  partnerName: string;
   onDone: () => void;
   onSaved: () => void;
 }) {
@@ -1285,10 +1551,9 @@ function MomentEditForm({
   const tm = useTranslations("memories");
   const { me } = useLocationSharing();
 
+  const initialTakenDate = moment.takenAt ? ymdToValue(moment.takenAt) : "";
   const [caption, setCaption] = useState(moment.caption ?? "");
-  const [takenDate, setTakenDate] = useState(() =>
-    moment.takenAt ? ymdToValue(moment.takenAt) : "",
-  );
+  const [takenDate, setTakenDate] = useState(initialTakenDate);
   const [placeName, setPlaceName] = useState(moment.placeName ?? "");
   const [point, setPoint] = useState<LatLngPoint | null>(
     moment.lat !== null && moment.lng !== null ? { lat: moment.lat, lng: moment.lng } : null,
@@ -1309,10 +1574,19 @@ function MomentEditForm({
       className="flex flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault();
+        // 날짜를 바꾸지 않았으면 원본 EXIF의 시·분·초(takenAt)를 그대로 보존한다.
+        const resolvedTakenAt =
+          takenDate === initialTakenDate
+            ? moment.takenAt
+              ? new Date(moment.takenAt).toISOString()
+              : null
+            : takenDate
+              ? `${takenDate}T12:00:00.000Z`
+              : null;
         updateMutation.mutate({
           id: moment.id,
           caption: caption.trim() || null,
-          takenAt: takenDate ? `${takenDate}T12:00:00.000Z` : null,
+          takenAt: resolvedTakenAt,
           lat: point?.lat ?? null,
           lng: point?.lng ?? null,
           placeName: placeName.trim() || null,
@@ -1352,6 +1626,40 @@ function MomentEditForm({
           <Calendar className="size-4" />
           {t("setTakenDate")}
         </Button>
+      )}
+
+      {suggestion && !point && (
+        <div className="bg-muted/60 border-border flex flex-col items-start gap-2 rounded-lg border p-3 text-xs">
+          <p className="text-foreground font-medium">
+            {t("syncEditChipTitle", {
+              source: suggestion.isFromPartner
+                ? t("syncFromPartner", { name: partnerName })
+                : t("syncFromMe"),
+              diff:
+                suggestion.diffMinutes <= 0
+                  ? t("syncDiffSameMinute")
+                  : t("syncDiffMinutes", { minutes: suggestion.diffMinutes }),
+            })}
+          </p>
+          <p className="text-muted-foreground">
+            {suggestion.placeName?.trim() ||
+              `${suggestion.lat.toFixed(4)}, ${suggestion.lng.toFixed(4)}`}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              setPoint({ lat: suggestion.lat, lng: suggestion.lng });
+              if (suggestion.placeName?.trim() && !placeName.trim()) {
+                setPlaceName(suggestion.placeName.trim());
+              }
+            }}
+          >
+            <MapPin className="size-3.5" />
+            {t("syncEditApply")}
+          </Button>
+        </div>
       )}
 
       <Input

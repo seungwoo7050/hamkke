@@ -192,6 +192,10 @@ export function ChatView() {
   );
   const [uploadQueue, setUploadQueue] = useState<ChatUploadItem[]>([]);
   const [preparingMedia, setPreparingMedia] = useState(false);
+  const [pendingBatchOverflow, setPendingBatchOverflow] = useState<{
+    files: File[];
+    totalPicked: number;
+  } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -637,12 +641,18 @@ export function ChatView() {
     e.target.value = "";
     if (picked.length === 0) return;
 
-    let files = picked;
-    if (files.length > MAX_BATCH_UPLOAD_COUNT) {
-      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
-      files = files.slice(0, MAX_BATCH_UPLOAD_COUNT);
+    if (picked.length > MAX_BATCH_UPLOAD_COUNT) {
+      setPendingBatchOverflow({
+        files: picked.slice(0, MAX_BATCH_UPLOAD_COUNT),
+        totalPicked: picked.length,
+      });
+      return;
     }
 
+    await processSelectedMediaFiles(picked);
+  }
+
+  async function processSelectedMediaFiles(files: File[]) {
     const validEntries: Array<{
       file: File;
       kind: "image" | "video";
@@ -1239,7 +1249,7 @@ export function ChatView() {
                 />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="top" align="start" sideOffset={8} className="w-48">
+            <PopoverContent side="top" align="start" sideOffset={8} className="w-56">
               <div className="flex flex-col gap-0.5">
                 <button
                   type="button"
@@ -1251,7 +1261,10 @@ export function ChatView() {
                   className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
                 >
                   <ImagePlus className="text-dusk-ink size-5 shrink-0" />
-                  {t("sendPhoto")}
+                  <span>{t("sendPhoto")}</span>
+                  <span className="text-muted-foreground ml-auto text-xs font-normal">
+                    {t("sendPhotoMaxHint", { max: MAX_BATCH_UPLOAD_COUNT })}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1315,6 +1328,48 @@ export function ChatView() {
         onClose={() => setLightboxIndex(null)}
         onDelete={(item) => setDeletingMessage({ id: item.id, isMedia: true })}
       />
+
+      <Dialog
+        open={pendingBatchOverflow !== null}
+        onOpenChange={(open) => !open && setPendingBatchOverflow(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("batchOverflowTitle", { max: MAX_BATCH_UPLOAD_COUNT })}</DialogTitle>
+            <DialogDescription>
+              {pendingBatchOverflow
+                ? t("batchOverflowDesc", {
+                    total: pendingBatchOverflow.totalPicked,
+                    max: MAX_BATCH_UPLOAD_COUNT,
+                    excluded: pendingBatchOverflow.totalPicked - MAX_BATCH_UPLOAD_COUNT,
+                  })
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setPendingBatchOverflow(null);
+                fileInputRef.current?.click();
+              }}
+            >
+              {t("batchOverflowReselect")}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const batch = pendingBatchOverflow?.files;
+                setPendingBatchOverflow(null);
+                if (batch && batch.length > 0) void processSelectedMediaFiles(batch);
+              }}
+            >
+              {t("batchOverflowProceed", { max: MAX_BATCH_UPLOAD_COUNT })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={deletingMessage !== null}
