@@ -5,25 +5,48 @@ import Image from "next/image";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
-import { ArrowDown, ArrowUp, Heart, ImagePlus, Mic, Play, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Heart,
+  ImagePlus,
+  Loader2,
+  Mic,
+  Play,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { cn } from "cn";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/brand/empty-state";
 import { MediaLightbox, type LightboxItem } from "@/components/media-lightbox";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useFormat } from "@/i18n/use-format";
 import { groupPositions } from "@/lib/chat-grouping";
 import { daysBetween, todayIn } from "@/lib/datetime";
 import { useNow } from "@/lib/use-now";
-import { putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
+import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
+import { runUploadQueue } from "@/lib/upload-queue";
 import {
   IMAGE_TYPES,
+  MAX_BATCH_UPLOAD_COUNT,
   MAX_UPLOAD_BYTES,
   MAX_VOICE_SECONDS,
   VIDEO_TYPES,
   VOICE_BITS_PER_SECOND,
+  type ImageType,
+  type VideoType,
 } from "@/lib/upload-limits";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC, useTRPCClient } from "@/trpc/client";
@@ -38,6 +61,19 @@ type ChatMessage = ChatListOutput["messages"][number];
 type Touch = inferRouterOutputs<AppRouter>["touch"]["list"][number];
 type TimelineItem =
   { kind: "message"; at: Date; message: ChatMessage } | { kind: "touch"; at: Date; touch: Touch };
+
+type ChatUploadStatus = "queued" | "uploading" | "registering" | "done" | "duplicate" | "error";
+
+type ChatUploadItem = {
+  id: string;
+  file: File;
+  kind: "image" | "video";
+  contentType: ImageType | VideoType;
+  fileHash: string | null;
+  sharedInMoments: boolean;
+  status: ChatUploadStatus;
+  error?: string;
+};
 
 // 메시지가 하나도 없을 때 터치를 얼마나 거슬러 보여줄지.
 const EMPTY_CHAT_TOUCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -129,11 +165,33 @@ export function ChatView() {
     });
   }
 
+  function removeCachedMessages(ids: string[]) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    queryClient.setQueryData(chatQueryOptions.queryKey, (old) => {
+      if (!old) return old;
+      return {
+        ...old,
+        pages: old.pages.map((page) => ({
+          ...page,
+          messages: page.messages.filter((m) => !idSet.has(m.id)),
+        })),
+      };
+    });
+  }
+
   const [draft, setDraft] = useState("");
+  const [textareaScrollable, setTextareaScrollable] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [deletingMessage, setDeletingMessage] = useState<{ id: string; isMedia: boolean } | null>(
+    null,
+  );
+  const [uploadQueue, setUploadQueue] = useState<ChatUploadItem[]>([]);
+  const [preparingMedia, setPreparingMedia] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -200,6 +258,18 @@ export function ChatView() {
         })),
       };
     });
+  });
+
+  useSpaceBroadcast<{ id: string }>("message-deleted", ({ id }) => {
+    removeCachedMessages([id]);
+    void queryClient.invalidateQueries(trpc.chat.unreadCount.queryFilter());
+    void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
+  });
+
+  useSpaceBroadcast<{ ids: string[] }>("messages-deleted", ({ ids }) => {
+    removeCachedMessages(ids);
+    void queryClient.invalidateQueries(trpc.chat.unreadCount.queryFilter());
+    void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
   });
 
   useSpaceBroadcast<Touch>("touch", (touch) => {
@@ -280,9 +350,16 @@ export function ChatView() {
           kind: m.type,
           uploaderLabel: m.senderId === currentUserId ? tc("me") : partnerName,
           createdAt: m.createdAt,
+          canDelete: m.senderId === currentUserId,
         })),
     [messages, currentUserId, tc, partnerName],
   );
+
+  // 삭제 등으로 미디어 목록이 줄어들면 열린 Lightbox 인덱스를 안전하게 보정한다.
+  const safeLightboxIndex =
+    lightboxIndex === null || mediaItems.length === 0
+      ? null
+      : Math.min(lightboxIndex, mediaItems.length - 1);
 
   function openMedia(messageId: string) {
     const idx = mediaItems.findIndex((item) => item.id === messageId);
@@ -352,7 +429,10 @@ export function ChatView() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
+    const overflows = el.scrollHeight > MAX_TEXTAREA_PX;
     el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_PX)}px`;
+    el.style.overflowY = overflows ? "auto" : "hidden";
+    setTextareaScrollable(overflows);
   }
 
   const sendMutation = useMutation(
@@ -360,7 +440,11 @@ export function ChatView() {
       onSuccess: (message) => {
         upsertCachedMessages([message]);
         setDraft("");
-        if (textareaRef.current) textareaRef.current.style.height = "auto";
+        if (textareaRef.current) {
+          textareaRef.current.style.height = "auto";
+          textareaRef.current.style.overflowY = "hidden";
+        }
+        setTextareaScrollable(false);
         // Realtime이 연결되지 않은 환경(로컬·데모)에서도 봇 답장 등 최신 메시지를 바로 반영한다.
         if (!realtimeConnected) {
           void trpcClient.chat.list
@@ -372,6 +456,21 @@ export function ChatView() {
       // 보내기 횟수 한도에 걸리면 남은 시간을 안내한다(입력한 글은 그대로 남는다).
       onError: (err) => {
         if (err.data?.code === "TOO_MANY_REQUESTS") toast.error(err.message);
+      },
+    }),
+  );
+
+  const deleteMessageMutation = useMutation(
+    trpc.chat.delete.mutationOptions({
+      onSuccess: (_res, vars) => {
+        removeCachedMessages([vars.id]);
+        setActiveMessageId(null);
+        setDeletingMessage(null);
+        void queryClient.invalidateQueries(trpc.chat.unreadCount.queryFilter());
+        void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
+      },
+      onError: (err) => {
+        toast.error(err.message || t("deleteFailed"));
       },
     }),
   );
@@ -403,44 +502,249 @@ export function ChatView() {
       onSuccess: (message) => upsertCachedMessages([message]),
     }),
   );
+  const sendSharedMediaMutation = useMutation(
+    trpc.chat.sendSharedMedia.mutationOptions({
+      onSuccess: (message) => upsertCachedMessages([message]),
+    }),
+  );
   const [uploadingImage, setUploadingImage] = useState(false);
 
-  async function handleMediaSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-
-    const checked = validateMediaFile(file);
-    if (!checked.ok) {
-      toast.error(
-        checked.reason === "type"
-          ? t("imageTypes")
-          : t(checked.kind === "video" ? "videoTooLarge" : "imageTooLarge", { mb: checked.maxMb }),
-      );
-      return;
-    }
-
+  async function processChatUploadItems(targets: ChatUploadItem[], forceShared = false) {
+    if (targets.length === 0) return;
     setUploadingImage(true);
+    let totalPruned = 0;
+    let totalDeduped = 0;
+
     try {
-      const { uploadUrl, key } =
-        checked.kind === "video"
-          ? await createVideoUploadUrlMutation.mutateAsync({
-              contentType: checked.contentType,
-              size: file.size,
-            })
-          : await createImageUploadUrlMutation.mutateAsync({
-              contentType: checked.contentType,
-              size: file.size,
-            });
-      await putToPresignedUrl(uploadUrl, file, file.type);
-      if (checked.kind === "video") await sendVideoMutation.mutateAsync({ key });
-      else await sendImageMutation.mutateAsync({ key });
-    } catch (err) {
-      const failed = checked.kind === "video" ? t("videoFailed") : t("imageFailed");
-      toast.error(err instanceof TRPCClientError ? err.message : failed);
+      const results = await runUploadQueue(targets, {
+        concurrency: 3,
+        onStatus: (idx, phase, err) => {
+          const id = targets[idx]!.id;
+          setUploadQueue((prev) =>
+            prev.map((item) =>
+              item.id === id
+                ? {
+                    ...item,
+                    status: phase,
+                    error:
+                      phase === "error"
+                        ? err instanceof TRPCClientError
+                          ? err.message
+                          : item.kind === "video"
+                            ? t("videoFailed")
+                            : t("imageFailed")
+                        : undefined,
+                  }
+                : item,
+            ),
+          );
+        },
+        upload: async (item) => {
+          // 추억에 이미 있거나 사용자가 중복 재전송을 선택한 경우 0바이트 공유 경로를 시도한다.
+          if ((item.sharedInMoments || forceShared) && item.fileHash) {
+            return { shared: true as const, fileHash: item.fileHash };
+          }
+          const { uploadUrl, key } =
+            item.kind === "video"
+              ? await createVideoUploadUrlMutation.mutateAsync({
+                  contentType: item.contentType as VideoType,
+                  size: item.file.size,
+                  fileHash: item.fileHash ?? undefined,
+                })
+              : await createImageUploadUrlMutation.mutateAsync({
+                  contentType: item.contentType as ImageType,
+                  size: item.file.size,
+                  fileHash: item.fileHash ?? undefined,
+                });
+          await putToPresignedUrl(uploadUrl, item.file, item.file.type);
+          return { shared: false as const, key, fileHash: item.fileHash };
+        },
+        register: async (item, uploaded) => {
+          if (uploaded.shared) {
+            try {
+              return await sendSharedMediaMutation.mutateAsync({
+                type: item.kind,
+                fileHash: uploaded.fileHash,
+              });
+            } catch (err) {
+              // 공유 원본이 직전에 삭제된 경우 일반 업로드 경로로 자동 폴백한다.
+              if (err instanceof TRPCClientError && err.data?.code === "NOT_FOUND") {
+                const { uploadUrl, key } =
+                  item.kind === "video"
+                    ? await createVideoUploadUrlMutation.mutateAsync({
+                        contentType: item.contentType as VideoType,
+                        size: item.file.size,
+                        fileHash: item.fileHash ?? undefined,
+                      })
+                    : await createImageUploadUrlMutation.mutateAsync({
+                        contentType: item.contentType as ImageType,
+                        size: item.file.size,
+                        fileHash: item.fileHash ?? undefined,
+                      });
+                await putToPresignedUrl(uploadUrl, item.file, item.file.type);
+                return item.kind === "video"
+                  ? sendVideoMutation.mutateAsync({ key, fileHash: item.fileHash ?? undefined })
+                  : sendImageMutation.mutateAsync({ key, fileHash: item.fileHash ?? undefined });
+              }
+              throw err;
+            }
+          }
+          return item.kind === "video"
+            ? sendVideoMutation.mutateAsync({
+                key: uploaded.key,
+                fileHash: uploaded.fileHash ?? undefined,
+              })
+            : sendImageMutation.mutateAsync({
+                key: uploaded.key,
+                fileHash: uploaded.fileHash ?? undefined,
+              });
+        },
+      });
+
+      let failedCount = 0;
+      for (const r of results) {
+        if (r.ok) {
+          totalPruned += r.value.prunedChatMediaCount ?? 0;
+          totalDeduped += r.value.dedupedChatMediaCount ?? 0;
+        } else {
+          failedCount++;
+        }
+      }
+
+      if (totalPruned > 0) {
+        toast(t("autoPrunedNotice", { count: totalPruned }));
+      } else if (totalDeduped > 0) {
+        toast(t("autoDedupedNotice", { count: totalDeduped }));
+      }
+      if (failedCount > 0) {
+        toast.error(t("batchPartialFailed", { count: failedCount }));
+      }
+      void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
     } finally {
       setUploadingImage(false);
+      // 실패·중복 항목이 남아 있지 않으면 큐 바를 깔끔히 닫는다.
+      setUploadQueue((prev) => {
+        const hasPendingAttention = prev.some(
+          (item) => item.status === "error" || item.status === "duplicate",
+        );
+        return hasPendingAttention ? prev : [];
+      });
     }
+  }
+
+  async function handleMediaSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (picked.length === 0) return;
+
+    let files = picked;
+    if (files.length > MAX_BATCH_UPLOAD_COUNT) {
+      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
+      files = files.slice(0, MAX_BATCH_UPLOAD_COUNT);
+    }
+
+    const validEntries: Array<{
+      file: File;
+      kind: "image" | "video";
+      contentType: ImageType | VideoType;
+    }> = [];
+    for (const file of files) {
+      const checked = validateMediaFile(file);
+      if (!checked.ok) {
+        toast.error(
+          checked.reason === "type"
+            ? t("imageTypes")
+            : t(checked.kind === "video" ? "videoTooLarge" : "imageTooLarge", {
+                mb: checked.maxMb,
+              }),
+        );
+        continue;
+      }
+      validEntries.push({ file, kind: checked.kind, contentType: checked.contentType });
+    }
+    if (validEntries.length === 0) return;
+
+    setPreparingMedia(true);
+    try {
+      // 모바일 Safari OOM 방지를 위해 1개씩 순차 SHA-256 해싱한다.
+      const seenBatchHashes = new Set<string>();
+      const hashed: Array<{
+        file: File;
+        kind: "image" | "video";
+        contentType: ImageType | VideoType;
+        fileHash: string | null;
+      }> = [];
+      let intraBatchSkipped = 0;
+
+      for (const entry of validEntries) {
+        const fileHash = await computeFileSha256(entry.file);
+        if (fileHash && seenBatchHashes.has(fileHash)) {
+          intraBatchSkipped++;
+          continue;
+        }
+        if (fileHash) seenBatchHashes.add(fileHash);
+        hashed.push({ ...entry, fileHash });
+      }
+
+      if (intraBatchSkipped > 0) {
+        toast(t("intraBatchSkipped", { count: intraBatchSkipped }));
+      }
+
+      const hashesToCheck = hashed.flatMap((h) => (h.fileHash ? [h.fileHash] : []));
+      let inChatSet = new Set<string>();
+      let inMomentsSet = new Set<string>();
+      if (hashesToCheck.length > 0) {
+        try {
+          const dup = await trpcClient.chat.checkDuplicates.query({ hashes: hashesToCheck });
+          inChatSet = new Set(dup.inChat);
+          inMomentsSet = new Set(dup.inMoments);
+        } catch {
+          // 중복 사전 조회 실패 시에도 업로드를 막지 않는다.
+        }
+      }
+
+      const items: ChatUploadItem[] = hashed.map((h, i) => {
+        const isChatDup = Boolean(h.fileHash && inChatSet.has(h.fileHash));
+        const sharedInMoments = Boolean(h.fileHash && inMomentsSet.has(h.fileHash));
+        return {
+          id: `${Date.now()}-${i}-${h.file.name}`,
+          file: h.file,
+          kind: h.kind,
+          contentType: h.contentType,
+          fileHash: h.fileHash,
+          sharedInMoments,
+          status: isChatDup ? "duplicate" : "queued",
+        };
+      });
+
+      setUploadQueue(items);
+      const toSend = items.filter((item) => item.status === "queued");
+      if (toSend.length > 0) {
+        await processChatUploadItems(toSend);
+      }
+    } finally {
+      setPreparingMedia(false);
+    }
+  }
+
+  async function retryFailedUploads() {
+    const failed = uploadQueue.filter((item) => item.status === "error");
+    if (failed.length === 0 || uploadingImage) return;
+    setUploadQueue((prev) =>
+      prev.map((item) =>
+        item.status === "error" ? { ...item, status: "queued", error: undefined } : item,
+      ),
+    );
+    await processChatUploadItems(failed);
+  }
+
+  async function sendDuplicateUploads() {
+    const dups = uploadQueue.filter((item) => item.status === "duplicate");
+    if (dups.length === 0 || uploadingImage) return;
+    setUploadQueue((prev) =>
+      prev.map((item) => (item.status === "duplicate" ? { ...item, status: "queued" } : item)),
+    );
+    await processChatUploadItems(dups, true);
   }
 
   const createVoiceUploadUrlMutation = useMutation(
@@ -471,7 +775,11 @@ export function ChatView() {
         size: blob.size,
       });
       await putToPresignedUrl(uploadUrl, blob, contentType);
-      await sendVoiceMutation.mutateAsync({ key });
+      const sent = await sendVoiceMutation.mutateAsync({ key });
+      if (sent.prunedChatMediaCount > 0) {
+        toast(t("autoPrunedNotice", { count: sent.prunedChatMediaCount }));
+      }
+      void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
     } catch (err) {
       toast.error(err instanceof TRPCClientError ? err.message : t("voiceFailed"));
     } finally {
@@ -588,7 +896,7 @@ export function ChatView() {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-4"
+        className="chat-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-4"
       >
         {chatQuery.isPending ? (
           <div aria-busy="true" className="mt-4 flex flex-col gap-3">
@@ -665,7 +973,7 @@ export function ChatView() {
                   >
                     <div
                       className={cn(
-                        "flex max-w-[85%] items-end gap-1.5",
+                        "group flex max-w-[85%] items-end gap-1.5",
                         isMine && "flex-row-reverse",
                       )}
                     >
@@ -714,14 +1022,25 @@ export function ChatView() {
                           </span>
                         </button>
                       ) : message.type === "voice" ? (
-                        <VoiceMessage src={message.content} mine={isMine} className={corners} />
+                        <div
+                          onClick={() =>
+                            isMine &&
+                            setActiveMessageId((prev) => (prev === message.id ? null : message.id))
+                          }
+                        >
+                          <VoiceMessage src={message.content} mine={isMine} className={corners} />
+                        </div>
                       ) : (
                         <div
+                          onClick={() =>
+                            isMine &&
+                            setActiveMessageId((prev) => (prev === message.id ? null : message.id))
+                          }
                           className={cn(
                             "rounded-lg px-3 py-2",
                             corners,
                             isMine
-                              ? "bg-primary text-primary-foreground"
+                              ? "bg-primary text-primary-foreground cursor-pointer"
                               : "bg-muted text-foreground",
                           )}
                         >
@@ -730,7 +1049,36 @@ export function ChatView() {
                           </p>
                         </div>
                       )}
-                      {time}
+                      <div
+                        className={cn(
+                          "flex shrink-0 items-center gap-1",
+                          isMine && "flex-row-reverse",
+                        )}
+                      >
+                        {time}
+                        {isMine && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("deleteMessage")}
+                            onClick={() =>
+                              setDeletingMessage({
+                                id: message.id,
+                                isMedia: message.type !== "text",
+                              })
+                            }
+                            className={cn(
+                              "text-muted-foreground hover:text-destructive duration-fast ease-standard transition-opacity",
+                              activeMessageId === message.id
+                                ? "opacity-100"
+                                : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+                            )}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     {isMine && message.id === lastReadMineId && (
                       <span className="text-muted-foreground text-xs">{t("read")}</span>
@@ -764,10 +1112,77 @@ export function ChatView() {
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept={[...IMAGE_TYPES, ...VIDEO_TYPES].join(",")}
         className="hidden"
-        onChange={handleMediaSelect}
+        onChange={(e) => void handleMediaSelect(e)}
       />
+
+      {(preparingMedia || uploadQueue.length > 0) && (
+        <div className="border-border bg-muted/50 flex flex-col gap-1.5 border-t px-3.5 py-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-foreground flex items-center gap-1.5 font-medium">
+              {(preparingMedia || uploadingImage) && <Loader2 className="size-3.5 animate-spin" />}
+              {preparingMedia
+                ? t("preparingMedia")
+                : uploadingImage
+                  ? t("batchProgress", {
+                      done: uploadQueue.filter((i) => i.status === "done").length,
+                      total: uploadQueue.filter((i) => i.status !== "duplicate").length,
+                    })
+                  : t("batchAttention")}
+            </span>
+            {!uploadingImage && !preparingMedia && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("dismissQueue")}
+                onClick={() => setUploadQueue([])}
+              >
+                <X className="size-3.5" />
+              </Button>
+            )}
+          </div>
+          {uploadQueue.some((i) => i.status === "duplicate") && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-muted-foreground">
+                {t("duplicateSkipped", {
+                  count: uploadQueue.filter((i) => i.status === "duplicate").length,
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={uploadingImage}
+                onClick={() => void sendDuplicateUploads()}
+              >
+                {t("sendDuplicatesAnyway")}
+              </Button>
+            </div>
+          )}
+          {uploadQueue.some((i) => i.status === "error") && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-destructive">
+                {t("batchFailedCount", {
+                  count: uploadQueue.filter((i) => i.status === "error").length,
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={uploadingImage}
+                onClick={() => void retryFailedUploads()}
+              >
+                <RotateCcw className="size-3" />
+                {t("retryFailed")}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {isRecording ? (
         <div className="border-border flex items-center gap-2 border-t px-3 py-2.5">
@@ -866,15 +1281,20 @@ export function ChatView() {
             </PopoverContent>
           </Popover>
 
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            onKeyDown={handleTextareaKeyDown}
-            placeholder={t("placeholder")}
-            className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 duration-base ease-standard max-h-32 min-h-11 flex-1 resize-none overflow-y-auto rounded-xl border bg-transparent px-3.5 py-2.5 text-base leading-snug transition-colors outline-none focus-visible:ring-3"
-          />
+          <div className="border-input dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 duration-base ease-standard flex min-h-11 flex-1 items-center rounded-xl border bg-transparent px-3.5 py-2 transition-colors focus-within:ring-3">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={draft}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              onKeyDown={handleTextareaKeyDown}
+              placeholder={t("placeholder")}
+              className={cn(
+                "chat-scrollbar placeholder:text-muted-foreground max-h-32 w-full resize-none border-0 bg-transparent p-0 text-base leading-snug outline-none focus-visible:ring-0",
+                textareaScrollable ? "overflow-y-auto pr-1.5" : "overflow-y-hidden",
+              )}
+            />
+          </div>
 
           <Button
             type="submit"
@@ -890,10 +1310,47 @@ export function ChatView() {
 
       <MediaLightbox
         items={mediaItems}
-        index={lightboxIndex}
+        index={safeLightboxIndex}
         onIndexChange={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
+        onDelete={(item) => setDeletingMessage({ id: item.id, isMedia: true })}
       />
+
+      <Dialog
+        open={deletingMessage !== null}
+        onOpenChange={(open) =>
+          !open && !deleteMessageMutation.isPending && setDeletingMessage(null)
+        }
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("deleteConfirmTitle")}</DialogTitle>
+            <DialogDescription>
+              {deletingMessage?.isMedia ? t("deleteConfirmMediaDesc") : t("deleteConfirmTextDesc")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleteMessageMutation.isPending}
+              onClick={() => setDeletingMessage(null)}
+            >
+              {t("deleteConfirmCancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleteMessageMutation.isPending}
+              onClick={() => {
+                if (deletingMessage) deleteMessageMutation.mutate({ id: deletingMessage.id });
+              }}
+            >
+              {t("deleteConfirmAction")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { putToPresignedUrl, validateMediaFile } from "./upload-client";
-import { MAX_UPLOAD_BYTES } from "./upload-limits";
+import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "./upload-client";
+import { FILE_HASH_REGEX, MAX_BATCH_UPLOAD_COUNT, MAX_UPLOAD_BYTES } from "./upload-limits";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -65,5 +65,22 @@ describe("putToPresignedUrl", () => {
       ),
     ).rejects.toThrow("R2 업로드 실패: 403");
     expect(calls).toBe(1);
+  });
+});
+
+describe("computeFileSha256", () => {
+  it("같은 바이트에 대해 결정적인 64자 소문자 hex 해시를 반환한다", async () => {
+    expect(MAX_BATCH_UPLOAD_COUNT).toBe(30);
+    const h1 = await computeFileSha256(new Blob(["hamkke-photo"], { type: "image/jpeg" }));
+    const h2 = await computeFileSha256(new Blob(["hamkke-photo"], { type: "image/jpeg" }));
+    const h3 = await computeFileSha256(new Blob(["other-photo"], { type: "image/jpeg" }));
+    expect(h1).toMatch(FILE_HASH_REGEX);
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
+  });
+
+  it("crypto.subtle이 없는 비보안 컨텍스트에서는 예외 없이 null로 폴백한다", async () => {
+    vi.stubGlobal("crypto", {});
+    expect(await computeFileSha256(new Blob(["abc"]))).toBeNull();
   });
 });

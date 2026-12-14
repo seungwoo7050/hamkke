@@ -210,7 +210,27 @@
     "recording": "녹음 중",
     "newMessages": "새 메시지",
     "viewPhoto": "사진 크게 보기",
-    "viewVideo": "영상 크게 보기"
+    "viewVideo": "영상 크게 보기",
+    "deleteMessage": "메시지 삭제",
+    "deleteConfirmTitle": "이 메시지를 삭제할까요?",
+    "deleteConfirmTextDesc": "삭제한 메시지는 두 사람의 대화에서 모두 사라지며 복구할 수 없어요.",
+    "deleteConfirmMediaDesc": "삭제한 파일은 대화에서 사라지고 저장 공간도 함께 정리돼요(추억 탭에 공유된 원본은 유지돼요).",
+    "deleteConfirmCancel": "취소",
+    "deleteConfirmAction": "삭제",
+    "deleteFailed": "메시지를 삭제하지 못했어요",
+    "batchLimitNotice": "한 번에 최대 {max}개까지 보낼 수 있어요. 앞의 {max}개만 선택했어요",
+    "intraBatchSkipped": "같은 파일 {count}개는 중복이라 건너뛰었어요",
+    "preparingMedia": "파일 확인 및 중복 검사 중…",
+    "batchProgress": "보내는 중 ({done}/{total})",
+    "batchAttention": "전송 확인이 필요한 항목이 있어요",
+    "dismissQueue": "업로드 안내 닫기",
+    "duplicateSkipped": "이미 보낸 파일 {count}개를 건너뛰었어요",
+    "sendDuplicatesAnyway": "중복 파일도 함께 보내기",
+    "batchFailedCount": "{count}개 전송에 실패했어요",
+    "batchPartialFailed": "{count}개 전송에 실패했어요. 아래에서 다시 시도할 수 있어요",
+    "retryFailed": "실패 항목 재시도",
+    "autoPrunedNotice": "저장 공간 확보를 위해 오래된 채팅 미디어 {count}건을 정리했어요 (추억은 그대로 유지)",
+    "autoDedupedNotice": "추억에 같은 파일이 있어 채팅 중복 원본 {count}건의 용량을 비웠어요"
   },
   "memories": {
     "title": "기억",
@@ -329,7 +349,26 @@
     "scanning": "원본 확인 중…",
     "scanUpdated": "{scanned}건 중 {updated}건의 촬영일·위치를 채웠어요",
     "scanNoneFound": "{scanned}건을 확인했지만 원본에 추가로 읽을 정보가 없었어요",
-    "scanFailed": "원본 파일 정보를 읽지 못했어요. 잠시 후 다시 시도해 주세요"
+    "scanFailed": "원본 파일 정보를 읽지 못했어요. 잠시 후 다시 시도해 주세요",
+    "batchLimitNotice": "한 번에 최대 {max}개까지 올릴 수 있어요",
+    "intraBatchSkipped": "선택한 목록 안의 중복 파일 {count}개는 제외했어요",
+    "preparingFiles": "파일 분석 중…",
+    "addMoreFiles": "파일 추가",
+    "removeFile": "목록에서 제거",
+    "selectedCount": "선택한 파일 {count}/{max}",
+    "duplicateBadge": "이미 올라감",
+    "failedBadge": "실패",
+    "doneBadge": "완료",
+    "reusableFromChatBadge": "채팅 원본 공유(0B)",
+    "reusableShort": "채팅 공유",
+    "duplicateSkippedNotice": "이미 추억에 올라간 파일 {count}개는 자동으로 제외해요",
+    "batchMetaHint": "각 파일의 촬영일·위치는 자동 유지되며, 비어 있는 항목만 아래 날짜·위치가 적용돼요",
+    "batchUploadAction": "{count}개 올리기",
+    "batchUploadingAction": "올리는 중 ({done}/{total})",
+    "retryFailedAction": "실패한 {count}개 다시 올리기",
+    "batchPartialFailed": "{succeeded}개 완료, {failed}개 실패했어요. 실패 항목만 다시 올릴 수 있어요",
+    "autoPrunedNotice": "저장 공간 확보를 위해 오래된 채팅 미디어 {count}건을 정리했어요 (추억은 그대로 유지)",
+    "autoDedupedNotice": "추억과 겹치는 채팅 중복 원본 {count}건의 용량을 비웠어요"
   },
   "meetups": {
     "title": "함께한 곳",
@@ -454,16 +493,22 @@
     "portalFailed": "구독 관리 페이지로 이동하지 못했어요",
     "premium": "Hamkke Premium",
     "free": "무료 플랜",
+    "unlimitedPlan": "무제한 플랜",
     "premiumSub": "두 사람 모두 프리미엄 혜택을 받고 있어요",
     "freeSub": "프리미엄이면 사진·캡슐·지도에 한도가 없어요",
+    "unlimitedPlanSub": "이 커플 공간은 용량·개수 한도 없이 사용할 수 있어요",
+    "unlimitedLabel": "무제한",
     "soon": "곧 열려요",
     "manage": "구독 관리",
     "upgrade": "프리미엄",
+    "autoPruneTitle": "용량 부족 시 오래된 채팅 미디어 자동 정리",
+    "autoPruneDesc": "기억(사진·영상)과 텍스트 대화는 절대 지우지 않아요. 추억에 같은 파일이 있으면 원본을 공유해 용량만 비워요.",
     "usage": {
       "moments": "사진·영상",
       "activeCapsules": "예약 캡슐",
       "meetupPins": "만남 지도",
-      "storage": "저장 공간"
+      "storage": "저장 공간",
+      "breakdown": "추억 {moments} · 채팅 미디어 {chat}"
     }
   },
   "upgrade": {
@@ -537,6 +582,7 @@
     "inviteRateLimited": "여러 번 틀려서 잠시 막아뒀어요. {minutes}분 뒤에 다시 입력해 주세요.",
     "questionAnswered": "오늘 질문에는 이미 답했어요.",
     "uploadNotFound": "파일이 제대로 올라가지 않았어요. 다시 시도해 주세요.",
+    "duplicateMedia": "이미 같은 파일이 올라가 있어요.",
     "storageLimitFree": "저장 공간({gb}GB)을 다 썼어요. 프리미엄으로 {premiumGb}GB까지 늘릴 수 있어요.",
     "storageLimitFreePhotos": "저장 공간({gb}GB)을 다 썼어요. 기억 탭의 사진을 지우거나 프리미엄으로 {premiumGb}GB까지 늘려 보세요.",
     "storageLimitPremium": "저장 공간({gb}GB)을 다 썼어요. 대화로 주고받은 사진과 음성이 공간을 채워 더 올릴 수 없어요.",
@@ -651,25 +697,25 @@
     "subtitle": "더 편하게 기록하고 대화할 수 있게 다듬었어요",
     "confirm": "확인",
     "items": {
-      "chat": {
-        "title": "넓고 편안한 채팅 입력창",
-        "desc": "여러 줄로 자동 확장되는 입력창과 '+' 플로팅 메뉴, 녹음 취소·타이머, 채팅 사진·영상 원본 보기를 더했어요."
+      "batchUpload": {
+        "title": "한 번에 최대 30개 다중 업로드 & 재시도",
+        "desc": "추억과 대화에서 사진·영상을 최대 30개까지 한 번에 올리고, 진행률 확인과 실패 항목만 재시도할 수 있어요."
       },
-      "anniversary": {
-        "title": "기념일·기억 수정과 빠른 연도 이동",
-        "desc": "기념일·카운트다운·일정·함께한 곳을 탭해서 수정할 수 있고, 매년 기념일에 시작 연도와 주년이 함께 보여요."
+      "dedup": {
+        "title": "SHA-256 중복 방지 & 채팅·추억 원본 공유",
+        "desc": "같은 파일 중복 업로드를 자동으로 막고, 이미 대화나 추억에 올라간 파일은 추가 용량 없이 바로 공유해요."
       },
-      "moments": {
-        "title": "사진·영상 메타데이터, 지도·동선, 원본 보기",
-        "desc": "촬영일·위치를 자동 인식하고 누락된 정보도 쉽게 채울 수 있어요. 자연 비율 갤러리, 원본 뷰어, 미디어맵 동선까지 지원해요."
+      "chatDelete": {
+        "title": "내가 보낸 채팅 메시지·첨부 삭제",
+        "desc": "본인이 보낸 대화 텍스트·사진·영상·음성을 확인 후 삭제할 수 있고, 저장 공간도 즉시 정리돼요."
       },
-      "tabs": {
-        "title": "깜빡임 없는 즉시 탭 전환",
-        "desc": "우리·대화·기억 탭을 오갈 때 전체 로딩 화면 없이 캐시에서 바로 전환돼요."
+      "chatScroll": {
+        "title": "깔끔한 채팅 입력창·목록 스크롤바",
+        "desc": "외부 박스 없는 얇은 스크롤바로 텍스트 가림을 없애고, 여러 줄 입력 시 자연스럽게 스크롤돼요."
       },
-      "profile": {
-        "title": "설정에서 내 이름 변경 & 새 소식",
-        "desc": "상대에게 보이는 내 애칭을 설정에서 바로 바꿀 수 있고, 업데이트 내역도 언제든 다시 볼 수 있어요."
+      "storagePrune": {
+        "title": "용량 부족 시 채팅 미디어 자동 정리 옵션",
+        "desc": "설정에서 켜면 기억 탭과 텍스트는 절대 건드리지 않고, 추억 중복 원본 공유 후 오래된 채팅 미디어만 정리해요."
       }
     }
   }

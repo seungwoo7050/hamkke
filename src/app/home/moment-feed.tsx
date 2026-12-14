@@ -10,12 +10,15 @@ import {
   AlertCircle,
   ArrowUpDown,
   Calendar,
+  Check,
+  Film,
   ImagePlus,
   Loader2,
   Map as MapIcon,
   MapPin,
   Pencil,
   Play,
+  RotateCcw,
   ScanSearch,
   Trash2,
   X,
@@ -32,10 +35,17 @@ import { Input } from "@/components/ui/input";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
 import { extractMediaMetadata } from "@/lib/media-metadata";
-import { putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
-import { IMAGE_TYPES, VIDEO_TYPES } from "@/lib/upload-limits";
+import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
+import { runUploadQueue } from "@/lib/upload-queue";
+import {
+  IMAGE_TYPES,
+  MAX_BATCH_UPLOAD_COUNT,
+  VIDEO_TYPES,
+  type ImageType,
+  type VideoType,
+} from "@/lib/upload-limits";
 import type { AppRouter } from "@/server/trpc/routers/_app";
-import { useTRPC } from "@/trpc/client";
+import { useTRPC, useTRPCClient } from "@/trpc/client";
 import { useLocationSharing } from "./location-context";
 import { EmptyRow, LoadingRow, LoadMore, Section } from "./memories/section";
 import { usePartnerName, useSpace } from "./space-context";
@@ -124,6 +134,7 @@ export function MomentFeed() {
 
   function invalidateMoments() {
     void queryClient.invalidateQueries(trpc.moment.pathFilter());
+    void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
   }
 
   const deleteMutation = useMutation(
@@ -594,123 +605,352 @@ function MomentTile({
   );
 }
 
-// presigned PUT 패턴 + 클라이언트 EXIF/MP4 메타데이터 자동 추출 2단계 폼.
+type MomentQueueStatus = "queued" | "duplicate" | "uploading" | "registering" | "done" | "error";
+
+type MomentQueueItem = {
+  id: string;
+  file: File;
+  kind: "image" | "video";
+  contentType: ImageType | VideoType;
+  previewUrl: string | null;
+  fileHash: string | null;
+  reusableFromChat: boolean;
+  takenAt: Date | null;
+  lat: number | null;
+  lng: number | null;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  status: MomentQueueStatus;
+  error?: string;
+};
+
+// presigned PUT 패턴 + 최대 30개 다중 선택 + 순차 SHA-256 중복 방지 + EXIF/MP4 자동 추출 폼.
 function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () => void }) {
   const trpc = useTRPC();
+  const trpcClient = useTRPCClient();
   const t = useTranslations("moments");
   const { me } = useLocationSharing();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewKind, setPreviewKind] = useState<"image" | "video" | null>(null);
+  const [items, setItems] = useState<MomentQueueItem[]>([]);
+  const [preparing, setPreparing] = useState(false);
   const [caption, setCaption] = useState("");
   const [takenDate, setTakenDate] = useState<string>("");
   const [exactTakenAt, setExactTakenAt] = useState<Date | null>(null);
   const [placeName, setPlaceName] = useState("");
   const [point, setPoint] = useState<LatLngPoint | null>(null);
   const [showMapPicker, setShowMapPicker] = useState(false);
-  const [dimensions, setDimensions] = useState<{
-    width: number | null;
-    height: number | null;
-    durationSec: number | null;
-  }>({ width: null, height: null, durationSec: null });
-  const [metaHint, setMetaHint] = useState<"detected" | "partial" | "none" | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const createUploadUrlMutation = useMutation(trpc.moment.createUploadUrl.mutationOptions());
   const createMutation = useMutation(trpc.moment.create.mutationOptions());
+  const createFromSharedMutation = useMutation(trpc.moment.createFromSharedHash.mutationOptions());
 
   useEffect(() => {
+    const urls = objectUrlsRef.current;
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls.clear();
     };
-  }, [previewUrl]);
+  }, []);
+
+  function trackPreviewUrl(file: File, kind: "image" | "video"): string | null {
+    // 다중 선택 시 30개 <video> 디코더 부하를 막기 위해 이미지만 썸네일 URL을 만든다.
+    if (kind === "video") return null;
+    const url = URL.createObjectURL(file);
+    objectUrlsRef.current.add(url);
+    return url;
+  }
+
+  function revokeItemUrl(url: string | null) {
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    objectUrlsRef.current.delete(url);
+  }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const picked = Array.from(e.target.files ?? []);
     e.target.value = "";
-    if (!file) return;
+    if (picked.length === 0) return;
 
-    const checked = validateMediaFile(file);
-    if (!checked.ok) {
-      toast.error(
-        checked.reason === "type"
-          ? t("mediaTypes")
-          : t(checked.kind === "video" ? "videoTooLarge" : "imageTooLarge", { mb: checked.maxMb }),
-      );
+    const remainingSlots = MAX_BATCH_UPLOAD_COUNT - items.length;
+    if (remainingSlots <= 0) {
+      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
       return;
     }
 
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setSelectedFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
-    setPreviewKind(checked.kind);
-
-    const meta = await extractMediaMetadata(file);
-    setDimensions({
-      width: meta.width,
-      height: meta.height,
-      durationSec: meta.durationSec,
-    });
-    if (meta.takenAt) {
-      setExactTakenAt(meta.takenAt);
-      setTakenDate(ymdToValue(meta.takenAt));
-    } else {
-      setExactTakenAt(null);
-      setTakenDate("");
-    }
-    if (meta.lat !== null && meta.lng !== null) {
-      setPoint({ lat: meta.lat, lng: meta.lng });
-    } else {
-      setPoint(null);
+    let files = picked;
+    if (files.length > remainingSlots) {
+      toast(t("batchLimitNotice", { max: MAX_BATCH_UPLOAD_COUNT }));
+      files = files.slice(0, remainingSlots);
     }
 
-    if (meta.takenAt && meta.lat !== null) setMetaHint("detected");
-    else if (meta.takenAt || meta.lat !== null) setMetaHint("partial");
-    else setMetaHint("none");
+    const validEntries: Array<{
+      file: File;
+      kind: "image" | "video";
+      contentType: ImageType | VideoType;
+    }> = [];
+    for (const file of files) {
+      const checked = validateMediaFile(file);
+      if (!checked.ok) {
+        toast.error(
+          checked.reason === "type"
+            ? t("mediaTypes")
+            : t(checked.kind === "video" ? "videoTooLarge" : "imageTooLarge", {
+                mb: checked.maxMb,
+              }),
+        );
+        continue;
+      }
+      validEntries.push({ file, kind: checked.kind, contentType: checked.contentType });
+    }
+    if (validEntries.length === 0) return;
+
+    setPreparing(true);
+    try {
+      const existingHashes = new Set(items.flatMap((it) => (it.fileHash ? [it.fileHash] : [])));
+      const prepared: Array<Omit<MomentQueueItem, "status" | "reusableFromChat">> = [];
+      let intraDupCount = 0;
+
+      // 모바일 메모리 피크를 단일 파일로 묶기 위해 SHA-256과 EXIF/MP4 추출을 순차 실행한다.
+      for (let i = 0; i < validEntries.length; i++) {
+        const entry = validEntries[i]!;
+        const fileHash = await computeFileSha256(entry.file);
+        if (fileHash && existingHashes.has(fileHash)) {
+          intraDupCount++;
+          continue;
+        }
+        if (fileHash) existingHashes.add(fileHash);
+        const meta = await extractMediaMetadata(entry.file);
+        const previewUrl =
+          entry.kind === "image" || (items.length === 0 && validEntries.length === 1)
+            ? (() => {
+                const u = URL.createObjectURL(entry.file);
+                objectUrlsRef.current.add(u);
+                return u;
+              })()
+            : trackPreviewUrl(entry.file, entry.kind);
+        prepared.push({
+          id: `${Date.now()}-${i}-${entry.file.name}`,
+          file: entry.file,
+          kind: entry.kind,
+          contentType: entry.contentType,
+          previewUrl,
+          fileHash,
+          takenAt: meta.takenAt,
+          lat: meta.lat,
+          lng: meta.lng,
+          width: meta.width,
+          height: meta.height,
+          durationSec: meta.durationSec,
+        });
+      }
+
+      if (intraDupCount > 0) {
+        toast(t("intraBatchSkipped", { count: intraDupCount }));
+      }
+
+      const hashes = prepared.flatMap((p) => (p.fileHash ? [p.fileHash] : []));
+      let inMomentsSet = new Set<string>();
+      let reusableSet = new Set<string>();
+      if (hashes.length > 0) {
+        try {
+          const dup = await trpcClient.moment.checkDuplicates.query({ hashes });
+          inMomentsSet = new Set(dup.inMoments);
+          reusableSet = new Set(dup.reusableFromChat);
+        } catch {
+          // 사전 조회 실패 시 서버 등록 단계에서 중복 검증을 수행한다.
+        }
+      }
+
+      const nextItems: MomentQueueItem[] = prepared.map((p) => {
+        const isDup = Boolean(p.fileHash && inMomentsSet.has(p.fileHash));
+        const reusableFromChat = Boolean(!isDup && p.fileHash && reusableSet.has(p.fileHash));
+        return {
+          ...p,
+          reusableFromChat,
+          status: isDup ? "duplicate" : "queued",
+        };
+      });
+
+      const merged = [...items, ...nextItems];
+      setItems(merged);
+
+      // 단일 파일 선택 시 기존 폼 UX와 동일하게 EXIF 날짜·좌표를 입력 칸에 채워 준다.
+      if (merged.length === 1) {
+        const only = merged[0]!;
+        if (only.takenAt) {
+          setExactTakenAt(only.takenAt);
+          setTakenDate(ymdToValue(only.takenAt));
+        } else {
+          setExactTakenAt(null);
+          setTakenDate("");
+        }
+        if (only.lat !== null && only.lng !== null) {
+          setPoint({ lat: only.lat, lng: only.lng });
+        } else {
+          setPoint(null);
+        }
+      }
+    } finally {
+      setPreparing(false);
+    }
   }
 
-  async function handleUpload() {
-    if (!selectedFile) return;
-    const checked = validateMediaFile(selectedFile);
-    if (!checked.ok) return;
+  function removeItem(id: string) {
+    setItems((prev) => {
+      const target = prev.find((it) => it.id === id);
+      if (target) revokeItemUrl(target.previewUrl);
+      return prev.filter((it) => it.id !== id);
+    });
+  }
+
+  async function runBatchUpload(targetIds?: Set<string>) {
+    const targets = items.filter((it) =>
+      targetIds ? targetIds.has(it.id) : it.status === "queued" || it.status === "error",
+    );
+    if (targets.length === 0) return;
 
     setUploading(true);
+    let succeededCount = 0;
+    let failedCount = 0;
+    let totalPruned = 0;
+    let totalDeduped = 0;
+
+    const fallbackTakenAt = takenDate
+      ? exactTakenAt && ymdToValue(exactTakenAt) === takenDate
+        ? exactTakenAt.toISOString()
+        : `${takenDate}T12:00:00.000Z`
+      : null;
+
     try {
-      const { uploadUrl, key } = await createUploadUrlMutation.mutateAsync({
-        contentType: checked.contentType,
-        size: selectedFile.size,
-      });
-      await putToPresignedUrl(uploadUrl, selectedFile, selectedFile.type);
+      const results = await runUploadQueue(targets, {
+        concurrency: 3,
+        onStatus: (idx, phase, err) => {
+          const id = targets[idx]!.id;
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === id
+                ? {
+                    ...it,
+                    status: phase,
+                    error:
+                      phase === "error"
+                        ? err instanceof TRPCClientError
+                          ? err.message
+                          : t("uploadFailed")
+                        : undefined,
+                  }
+                : it,
+            ),
+          );
+        },
+        upload: async (item) => {
+          if (item.reusableFromChat && item.fileHash) {
+            return { shared: true as const, fileHash: item.fileHash };
+          }
+          const { uploadUrl, key } = await createUploadUrlMutation.mutateAsync({
+            contentType: item.contentType,
+            size: item.file.size,
+            fileHash: item.fileHash ?? undefined,
+          });
+          await putToPresignedUrl(uploadUrl, item.file, item.file.type);
+          return { shared: false as const, key, fileHash: item.fileHash };
+        },
+        register: async (item, uploaded) => {
+          // 단일 파일일 때는 사용자가 바꾼 값을 우선하고, 다중 파일일 때는 파일 자체 EXIF를 우선 보존한다.
+          const isSingle = items.length === 1;
+          const resolvedTakenAt = isSingle
+            ? fallbackTakenAt
+            : (item.takenAt?.toISOString() ?? fallbackTakenAt);
+          const resolvedLat = isSingle ? (point?.lat ?? null) : (item.lat ?? point?.lat ?? null);
+          const resolvedLng = isSingle ? (point?.lng ?? null) : (item.lng ?? point?.lng ?? null);
+          const metaPayload = {
+            caption: caption.trim() || undefined,
+            takenAt: resolvedTakenAt,
+            lat: resolvedLat,
+            lng: resolvedLng,
+            placeName: placeName.trim() || null,
+            width: item.width,
+            height: item.height,
+            durationSec: item.durationSec,
+          };
 
-      // EXIF에서 읽은 정확한 시각이 있고 날짜를 바꾸지 않았다면 그 시각을 유지,
-      // 직접 고른 날짜면 시간대 경계 밀림 방지를 위해 UTC 정오로 저장한다.
-      const resolvedTakenAt = takenDate
-        ? exactTakenAt && ymdToValue(exactTakenAt) === takenDate
-          ? exactTakenAt.toISOString()
-          : `${takenDate}T12:00:00.000Z`
-        : null;
+          if (uploaded.shared) {
+            try {
+              return await createFromSharedMutation.mutateAsync({
+                fileHash: uploaded.fileHash,
+                ...metaPayload,
+              });
+            } catch (err) {
+              if (err instanceof TRPCClientError && err.data?.code === "NOT_FOUND") {
+                const { uploadUrl, key } = await createUploadUrlMutation.mutateAsync({
+                  contentType: item.contentType,
+                  size: item.file.size,
+                  fileHash: item.fileHash ?? undefined,
+                });
+                await putToPresignedUrl(uploadUrl, item.file, item.file.type);
+                return createMutation.mutateAsync({
+                  key,
+                  fileHash: item.fileHash ?? undefined,
+                  ...metaPayload,
+                });
+              }
+              throw err;
+            }
+          }
 
-      await createMutation.mutateAsync({
-        key,
-        caption: caption.trim() || undefined,
-        takenAt: resolvedTakenAt,
-        lat: point?.lat ?? null,
-        lng: point?.lng ?? null,
-        placeName: placeName.trim() || null,
-        width: dimensions.width,
-        height: dimensions.height,
-        durationSec: dimensions.durationSec,
+          return createMutation.mutateAsync({
+            key: uploaded.key,
+            fileHash: uploaded.fileHash ?? undefined,
+            ...metaPayload,
+          });
+        },
       });
-      onCreated();
-      onDone();
-    } catch (err) {
-      toast.error(err instanceof TRPCClientError ? err.message : t("uploadFailed"));
+
+      for (const r of results) {
+        if (r.ok) {
+          succeededCount++;
+          totalPruned += r.value.prunedChatMediaCount ?? 0;
+          totalDeduped += r.value.dedupedChatMediaCount ?? 0;
+        } else {
+          failedCount++;
+        }
+      }
+
+      if (succeededCount > 0) onCreated();
+      if (totalPruned > 0) {
+        toast(t("autoPrunedNotice", { count: totalPruned }));
+      } else if (totalDeduped > 0) {
+        toast(t("autoDedupedNotice", { count: totalDeduped }));
+      }
+
+      if (failedCount === 0) {
+        onDone();
+      } else {
+        toast.error(t("batchPartialFailed", { succeeded: succeededCount, failed: failedCount }));
+      }
     } finally {
       setUploading(false);
     }
   }
+
+  const singleItem = items.length === 1 ? items[0]! : null;
+  const uploadableCount = items.filter(
+    (it) => it.status === "queued" || it.status === "error",
+  ).length;
+  const doneCount = items.filter((it) => it.status === "done").length;
+  const duplicateCount = items.filter((it) => it.status === "duplicate").length;
+  const failedItems = items.filter((it) => it.status === "error");
+  const singleMetaHint = singleItem
+    ? singleItem.takenAt && singleItem.lat !== null
+      ? "detected"
+      : singleItem.takenAt || singleItem.lat !== null
+        ? "partial"
+        : "none"
+    : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -718,61 +958,209 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept={[...IMAGE_TYPES, ...VIDEO_TYPES].join(",")}
         className="hidden"
         onChange={(e) => void handleFileSelect(e)}
       />
 
-      {!selectedFile ? (
+      {items.length === 0 ? (
         <Button
           type="button"
           size="lg"
-          disabled={uploading}
+          disabled={uploading || preparing}
           onClick={() => fileInputRef.current?.click()}
         >
-          <ImagePlus className="size-5" /> {t("choose")}
+          {preparing ? (
+            <Loader2 className="size-5 animate-spin" />
+          ) : (
+            <ImagePlus className="size-5" />
+          )}
+          {preparing ? t("preparingFiles") : t("choose")}
         </Button>
       ) : (
         <>
-          {previewUrl && (
+          {singleItem ? (
             <div className="bg-muted relative flex max-h-56 justify-center overflow-hidden rounded-lg">
-              {previewKind === "video" ? (
+              {singleItem.kind === "video" && singleItem.previewUrl ? (
                 <video
-                  src={previewUrl}
+                  src={singleItem.previewUrl}
                   muted
                   playsInline
                   controls
                   className="max-h-56 w-auto object-contain"
                 />
-              ) : (
+              ) : singleItem.previewUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={previewUrl}
+                  src={singleItem.previewUrl}
                   alt={t("altDefault")}
                   className="max-h-56 w-auto object-contain"
                 />
+              ) : (
+                <div className="text-muted-foreground flex h-32 items-center gap-2 text-sm">
+                  <Film className="size-5" />
+                  <span>{singleItem.file.name}</span>
+                </div>
               )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("changeFile")}
-                className="bg-background/85 absolute top-2 right-2"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <ImagePlus className="size-3.5" />
-              </Button>
+              <div className="absolute top-2 right-2 flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("addMoreFiles")}
+                  disabled={uploading || preparing}
+                  className="bg-background/85"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("removeFile")}
+                  disabled={uploading}
+                  className="bg-background/85"
+                  onClick={() => removeItem(singleItem.id)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+              {singleItem.status === "duplicate" && (
+                <span className="bg-background/90 text-destructive absolute bottom-2 left-2 rounded-full px-2.5 py-0.5 text-xs font-medium">
+                  {t("duplicateBadge")}
+                </span>
+              )}
+              {singleItem.reusableFromChat && singleItem.status === "queued" && (
+                <span className="bg-background/90 text-dusk-ink absolute bottom-2 left-2 rounded-full px-2.5 py-0.5 text-xs font-medium">
+                  {t("reusableFromChatBadge")}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-foreground font-medium">
+                  {t("selectedCount", { count: items.length, max: MAX_BATCH_UPLOAD_COUNT })}
+                </span>
+                {items.length < MAX_BATCH_UPLOAD_COUNT && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={uploading || preparing}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <ImagePlus className="size-3.5" />
+                    {t("addMoreFiles")}
+                  </Button>
+                )}
+              </div>
+              <div className="chat-scrollbar grid max-h-56 grid-cols-3 gap-2 overflow-y-auto pr-1">
+                {items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="border-border bg-muted relative flex aspect-square flex-col items-center justify-center overflow-hidden rounded-lg border"
+                  >
+                    {item.previewUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-muted-foreground flex flex-col items-center gap-1 p-2 text-center">
+                        <Film className="size-5" />
+                        <span className="line-clamp-1 text-[10px]">
+                          {item.durationSec !== null
+                            ? formatVideoDuration(item.durationSec)
+                            : t("videoLabel")}
+                        </span>
+                      </div>
+                    )}
+                    {!uploading && item.status !== "done" && (
+                      <button
+                        type="button"
+                        aria-label={t("removeFile")}
+                        onClick={() => removeItem(item.id)}
+                        className="bg-background/85 text-foreground absolute top-1 right-1 grid size-5 place-items-center rounded-full"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
+                      {item.status === "duplicate" ? (
+                        <span className="bg-background/90 text-destructive truncate rounded px-1.5 py-0.5 text-[10px] font-medium">
+                          {t("duplicateBadge")}
+                        </span>
+                      ) : item.status === "error" ? (
+                        <span className="bg-background/90 text-destructive truncate rounded px-1.5 py-0.5 text-[10px] font-medium">
+                          {t("failedBadge")}
+                        </span>
+                      ) : item.status === "done" ? (
+                        <span className="bg-background/90 text-foreground inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium">
+                          <Check className="size-2.5" />
+                          {t("doneBadge")}
+                        </span>
+                      ) : item.status === "uploading" || item.status === "registering" ? (
+                        <span className="bg-background/90 text-foreground inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium">
+                          <Loader2 className="size-2.5 animate-spin" />
+                        </span>
+                      ) : item.reusableFromChat ? (
+                        <span className="bg-background/90 text-dusk-ink truncate rounded px-1.5 py-0.5 text-[10px] font-medium">
+                          {t("reusableShort")}
+                        </span>
+                      ) : item.takenAt || item.lat !== null ? (
+                        <span className="bg-background/85 text-muted-foreground rounded px-1.5 py-0.5 text-[10px]">
+                          EXIF
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {duplicateCount > 0 && (
+                <p className="text-muted-foreground text-xs">
+                  {t("duplicateSkippedNotice", { count: duplicateCount })}
+                </p>
+              )}
+              <p className="text-muted-foreground text-xs">{t("batchMetaHint")}</p>
             </div>
           )}
 
-          {metaHint && (
+          {singleMetaHint && (
             <p className="text-muted-foreground text-xs">
-              {metaHint === "detected"
+              {singleMetaHint === "detected"
                 ? t("metaDetected")
-                : metaHint === "partial"
+                : singleMetaHint === "partial"
                   ? t("metaPartial")
                   : t("metaNone")}
             </p>
+          )}
+
+          {uploading && (
+            <div className="flex flex-col gap-1">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">{t("uploading")}</span>
+                <span className="text-foreground font-medium tabular-nums">
+                  {doneCount} / {items.length - duplicateCount}
+                </span>
+              </div>
+              <div className="bg-muted h-1.5 overflow-hidden rounded-full" aria-hidden>
+                <div
+                  className="bg-primary duration-base ease-standard h-full rounded-full transition-[width]"
+                  style={{
+                    width: `${
+                      items.length - duplicateCount > 0
+                        ? Math.min(100, (doneCount / (items.length - duplicateCount)) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
           )}
 
           <Input
@@ -845,9 +1233,38 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
             )}
           </div>
 
-          <Button type="button" size="lg" disabled={uploading} onClick={() => void handleUpload()}>
-            <ImagePlus className="size-5" /> {uploading ? t("uploading") : t("uploadAction")}
-          </Button>
+          {failedItems.length > 0 && !uploading ? (
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              onClick={() => void runBatchUpload(new Set(failedItems.map((f) => f.id)))}
+            >
+              <RotateCcw className="size-4" />
+              {t("retryFailedAction", { count: failedItems.length })}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="lg"
+              disabled={uploading || preparing || uploadableCount === 0}
+              onClick={() => void runBatchUpload()}
+            >
+              {uploading ? (
+                <Loader2 className="size-5 animate-spin" />
+              ) : (
+                <ImagePlus className="size-5" />
+              )}
+              {uploading
+                ? t("batchUploadingAction", {
+                    done: doneCount,
+                    total: items.length - duplicateCount,
+                  })
+                : uploadableCount > 1
+                  ? t("batchUploadAction", { count: uploadableCount })
+                  : t("uploadAction")}
+            </Button>
+          )}
         </>
       )}
     </div>

@@ -6,6 +6,7 @@ import {
   Calendar,
   Image as ImageIcon,
   MessageCircle,
+  ShieldCheck,
   Sparkles,
   UserRound,
   Zap,
@@ -36,6 +37,8 @@ function ItemIcon({ icon }: { icon: PatchItemIcon }) {
       return <Zap className={cls} />;
     case "user":
       return <UserRound className={cls} />;
+    case "shield":
+      return <ShieldCheck className={cls} />;
   }
 }
 

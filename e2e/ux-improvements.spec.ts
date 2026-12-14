@@ -40,12 +40,23 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
 
   // 멀티라인 textarea에 Shift+Enter로 여러 줄을 입력하고 전송한다.
   const input = page.getByPlaceholder("메시지");
+  await expect(input).toHaveClass(/chat-scrollbar/);
   await input.click();
   await input.type("첫 번째 줄");
   await page.keyboard.press("Shift+Enter");
   await input.type("두 번째 줄");
   await page.getByRole("button", { name: "보내기", exact: true }).click();
-  await expect(page.getByText("첫 번째 줄\n두 번째 줄")).toBeVisible();
+  const sentBubble = page.getByText("첫 번째 줄\n두 번째 줄");
+  await expect(sentBubble).toBeVisible();
+
+  // 본인 메시지 탭 -> 삭제 버튼 -> 확인 다이얼로그로 메시지를 삭제한다.
+  await sentBubble.click();
+  await page.getByRole("button", { name: "메시지 삭제" }).click();
+  const deleteDialog = page.getByRole("dialog", { name: "이 메시지를 삭제할까요?" });
+  await expect(deleteDialog).toBeVisible();
+  await deleteDialog.getByRole("button", { name: "삭제", exact: true }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(sentBubble).toHaveCount(0);
 
   // 기억 탭에서 과거 연도 기념일 생성 -> 시작 연도 표기 확인 -> 탭하여 수정.
   await page.getByRole("link", { name: /기억/ }).click();
@@ -68,12 +79,19 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await page.getByRole("button", { name: "저장", exact: true }).click();
   await expect(page.getByText("우리 첫 만남")).toBeVisible();
 
-  // 설정 시트에서 내 이름 변경.
+  // 설정 시트에서 내 이름 변경 + 용량 부족 시 오래된 채팅 미디어 자동 정리 토글 확인.
   await page.getByRole("button", { name: "설정 열기" }).click();
   await page.getByRole("button", { name: "이름 수정" }).click();
   await page.getByLabel("내 이름").fill("서준이");
   await page.getByRole("button", { name: "이름 저장" }).click();
   await expect(page.getByRole("heading", { name: "서준이" })).toBeVisible();
+  const autoPruneSwitch = page.getByRole("switch", {
+    name: "용량 부족 시 오래된 채팅 미디어 자동 정리",
+  });
+  await expect(autoPruneSwitch).toBeVisible();
+  await expect(autoPruneSwitch).toHaveAttribute("aria-checked", "false");
+  await autoPruneSwitch.click();
+  await expect(autoPruneSwitch).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
 
   // 함께한 곳 시트에서 장소 검색 -> 결과 선택 시 이름 자동 채움·좌표 선택·드래그 보호·저장 확인.
@@ -208,6 +226,102 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   );
   expect(lightboxOnTop).toBe(true);
   await page.keyboard.press("Escape");
+
+  // 사진·영상 다중 업로드(중복 제외 + 일부 실패 후 실패 항목 재시도) UI 검증.
+  let uploadSeq = 0;
+  let failedOnce = false;
+  await page.route("**/api/trpc/moment.checkDuplicates*", async (route) => {
+    const url = new URL(route.request().url());
+    const isBatch = url.searchParams.get("batch") === "1";
+    const rawInput = url.searchParams.get("input") ?? "{}";
+    const parsed = JSON.parse(rawInput) as Record<string, { json?: { hashes?: string[] } }> & {
+      json?: { hashes?: string[] };
+    };
+    const hashes = (isBatch ? parsed["0"]?.json?.hashes : parsed.json?.hashes) ?? [];
+    // 두 번째 파일 해시를 이미 올라간 중복 파일로 응답한다.
+    const dupHash = hashes[1] ? [hashes[1]] : [];
+    const payload = {
+      result: { data: { json: { inMoments: dupHash, reusableFromChat: [] } } },
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? [payload] : payload),
+    });
+  });
+  await page.route("**/api/trpc/moment.createUploadUrl*", async (route) => {
+    const url = new URL(route.request().url());
+    const isBatch = url.searchParams.get("batch") === "1";
+    const count = isBatch ? url.pathname.split("/").pop()!.split(",").length : 1;
+    const payloads = Array.from({ length: count }, () => {
+      uploadSeq++;
+      const key = `pending/moments/mock/file-${uploadSeq}`;
+      return {
+        result: { data: { json: { uploadUrl: `https://r2.mock.local/${key}`, key } } },
+      };
+    });
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? payloads : payloads[0]),
+    });
+  });
+  await page.route("https://r2.mock.local/**", async (route) => {
+    // 두 번째 실제 업로드(file-2)의 첫 시도를 403으로 실패시켜 재시도 UI를 확인한다.
+    if (route.request().url().includes("file-2") && !failedOnce) {
+      failedOnce = true;
+      await route.fulfill({ status: 403 });
+      return;
+    }
+    await route.fulfill({ status: 200 });
+  });
+  await page.route("**/api/trpc/moment.create*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes("createUploadUrl")) {
+      await route.fallback();
+      return;
+    }
+    const isBatch = url.searchParams.get("batch") === "1";
+    const count = isBatch ? url.pathname.split("/").pop()!.split(",").length : 1;
+    const payloads = Array.from({ length: count }, (_, idx) => ({
+      result: {
+        data: {
+          json: {
+            id: `created-${uploadSeq}-${idx}`,
+            mediaUrl: "data:image/png;base64,iVBORw0KGgo=",
+            mediaKind: "image",
+            prunedChatMediaCount: 0,
+            dedupedChatMediaCount: 0,
+          },
+        },
+      },
+    }));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(isBatch ? payloads : payloads[0]),
+    });
+  });
+
+  await page.getByRole("button", { name: "사진·영상 올리기" }).click();
+  const momentDrawer = page.getByRole("dialog", { name: "사진·영상 올리기" });
+  await expect(momentDrawer).toBeVisible();
+  await momentDrawer.locator('input[type="file"]').setInputFiles([
+    { name: "one.png", mimeType: "image/png", buffer: Buffer.from("png-one-111") },
+    { name: "dup.png", mimeType: "image/png", buffer: Buffer.from("png-dup-222") },
+    { name: "retry.png", mimeType: "image/png", buffer: Buffer.from("png-retry-333") },
+  ]);
+  await expect(momentDrawer.getByText("선택한 파일 3/30")).toBeVisible();
+  await expect(
+    momentDrawer.getByText("이미 추억에 올라간 파일 1개는 자동으로 제외해요"),
+  ).toBeVisible();
+  await momentDrawer.getByRole("button", { name: "2개 올리기" }).click();
+
+  // 1건 성공, 1건 실패 -> 실패 항목만 재시도 버튼이 떠야 한다.
+  const retryBtn = momentDrawer.getByRole("button", { name: "실패한 1개 다시 올리기" });
+  await expect(retryBtn).toBeVisible();
+  await retryBtn.click();
+  await expect(momentDrawer).toBeHidden();
 
   await context.close();
 });

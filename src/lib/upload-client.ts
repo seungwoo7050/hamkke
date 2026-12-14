@@ -53,3 +53,24 @@ export async function putToPresignedUrl(
     { retries, minTimeout: 100 },
   );
 }
+
+/**
+ * Web Crypto API로 파일의 SHA-256 소문자 64자 hex 해시를 계산한다.
+ * 모바일 Safari OOM을 피하기 위해 호출 측에서 1개씩 순차 실행해야 하며,
+ * 비-HTTPS 로컬 LAN 등 crypto.subtle 미지원 환경에서는 null로 안전하게 폴백한다.
+ */
+export async function computeFileSha256(file: Blob): Promise<string | null> {
+  if (typeof crypto === "undefined" || !crypto.subtle) return null;
+  try {
+    const buffer = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    const bytes = new Uint8Array(digest);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i]!.toString(16).padStart(2, "0");
+    }
+    return hex;
+  } catch {
+    return null;
+  }
+}

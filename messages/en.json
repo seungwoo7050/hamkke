@@ -210,7 +210,27 @@
     "recording": "Recording",
     "newMessages": "New messages",
     "viewPhoto": "View photo",
-    "viewVideo": "View video"
+    "viewVideo": "View video",
+    "deleteMessage": "Delete message",
+    "deleteConfirmTitle": "Delete this message?",
+    "deleteConfirmTextDesc": "This message will be removed for both of you and can't be undone.",
+    "deleteConfirmMediaDesc": "This file will be removed from chat and free up storage (originals saved in Memories stay safe).",
+    "deleteConfirmCancel": "Cancel",
+    "deleteConfirmAction": "Delete",
+    "deleteFailed": "Couldn't delete that message",
+    "batchLimitNotice": "You can send up to {max} files at once. Kept the first {max}",
+    "intraBatchSkipped": "Skipped {count, plural, one {# duplicate file} other {# duplicate files}} in your selection",
+    "preparingMedia": "Checking files for duplicates…",
+    "batchProgress": "Sending ({done}/{total})",
+    "batchAttention": "Some files need your attention",
+    "dismissQueue": "Dismiss upload status",
+    "duplicateSkipped": "Skipped {count, plural, one {# file} other {# files}} already sent in chat",
+    "sendDuplicatesAnyway": "Send duplicates anyway",
+    "batchFailedCount": "{count, plural, one {# file} other {# files}} failed to send",
+    "batchPartialFailed": "{count, plural, one {# file} other {# files}} failed to send. You can retry below",
+    "retryFailed": "Retry failed",
+    "autoPrunedNotice": "Cleared {count, plural, one {# older chat file} other {# older chat files}} to free up space (Memories stayed safe)",
+    "autoDedupedNotice": "Reclaimed space from {count, plural, one {# duplicate chat copy} other {# duplicate chat copies}} already saved in Memories"
   },
   "memories": {
     "title": "Memories",
@@ -329,7 +349,26 @@
     "scanning": "Reading originals…",
     "scanUpdated": "Filled details for {updated} of {scanned} items",
     "scanNoneFound": "Checked {scanned} items, but no extra metadata was found in the originals",
-    "scanFailed": "Couldn't read metadata from the originals. Try again in a bit"
+    "scanFailed": "Couldn't read metadata from the originals. Try again in a bit",
+    "batchLimitNotice": "You can upload up to {max} files at once",
+    "intraBatchSkipped": "Excluded {count, plural, one {# duplicate file} other {# duplicate files}} in your selection",
+    "preparingFiles": "Inspecting files…",
+    "addMoreFiles": "Add files",
+    "removeFile": "Remove file",
+    "selectedCount": "Selected {count}/{max}",
+    "duplicateBadge": "Already uploaded",
+    "failedBadge": "Failed",
+    "doneBadge": "Done",
+    "reusableFromChatBadge": "Reuses chat file (0 B)",
+    "reusableShort": "From chat",
+    "duplicateSkippedNotice": "{count, plural, one {# file is} other {# files are}} already in Memories and will be skipped",
+    "batchMetaHint": "Each file keeps its own EXIF date & GPS; fields below only fill in missing details",
+    "batchUploadAction": "Upload {count}",
+    "batchUploadingAction": "Uploading ({done}/{total})",
+    "retryFailedAction": "Retry {count} failed",
+    "batchPartialFailed": "{succeeded} uploaded, {failed} failed. You can retry the failed items",
+    "autoPrunedNotice": "Cleared {count, plural, one {# older chat file} other {# older chat files}} to free up space (Memories stayed safe)",
+    "autoDedupedNotice": "Reclaimed space from {count, plural, one {# duplicate chat copy} other {# duplicate chat copies}} already in Memories"
   },
   "meetups": {
     "title": "Places we've been",
@@ -454,16 +493,22 @@
     "portalFailed": "Couldn't open subscription settings",
     "premium": "Hamkke Premium",
     "free": "Free plan",
+    "unlimitedPlan": "Unlimited plan",
     "premiumSub": "Premium is on, for both of you",
     "freeSub": "Premium unlocks everything, for both of you",
+    "unlimitedPlanSub": "This shared space has no storage or item limits",
+    "unlimitedLabel": "Unlimited",
     "soon": "Coming soon",
     "manage": "Manage",
     "upgrade": "Premium",
+    "autoPruneTitle": "Auto-prune older chat media when full",
+    "autoPruneDesc": "Memories and text messages are never deleted. Matching files already in Memories are linked first without losing anything.",
     "usage": {
       "moments": "Photos & videos",
       "activeCapsules": "Scheduled letters",
       "meetupPins": "Places",
-      "storage": "Storage"
+      "storage": "Storage",
+      "breakdown": "Memories {moments} · Chat media {chat}"
     }
   },
   "upgrade": {
@@ -537,6 +582,7 @@
     "inviteRateLimited": "Too many wrong tries, so we've paused this for a bit. Try again in {minutes, plural, one {# minute} other {# minutes}}.",
     "questionAnswered": "You've already answered today's question.",
     "uploadNotFound": "The file didn't finish uploading. Please try again.",
+    "duplicateMedia": "That exact file has already been uploaded.",
     "storageLimitFree": "You've used all {gb} GB of storage. Premium raises it to {premiumGb} GB.",
     "storageLimitFreePhotos": "You've used all {gb} GB of storage. Delete photos in Memories, or get {premiumGb} GB with Premium.",
     "storageLimitPremium": "You've used all {gb} GB of storage. Photos and voice messages from your chats have filled it, so nothing more can be added.",
@@ -651,25 +697,25 @@
     "subtitle": "A few improvements to chatting and keeping memories together",
     "confirm": "Got it",
     "items": {
-      "chat": {
-        "title": "Roomier auto-growing chat composer",
-        "desc": "Multi-line auto-grow input, a '+' action popover, voice cancel & timer, and full-screen chat media viewer."
+      "batchUpload": {
+        "title": "Batch upload up to 30 files & retry",
+        "desc": "Select up to 30 photos or videos at once in Chat and Memories, track progress, and retry only failed items."
       },
-      "anniversary": {
-        "title": "Editable memories & quick year picker",
-        "desc": "Tap to edit anniversaries, countdowns, plans and places. Yearly anniversaries now show the starting year and milestone."
+      "dedup": {
+        "title": "SHA-256 duplicate protection & shared originals",
+        "desc": "Automatically skips duplicate uploads and reuses existing files across Chat and Memories with zero extra storage."
       },
-      "moments": {
-        "title": "Photo & video metadata, map route & viewer",
-        "desc": "Auto-reads capture date & GPS, highlights missing details, keeps natural portrait ratios, and maps your journey."
+      "chatDelete": {
+        "title": "Delete your own chat messages & media",
+        "desc": "Remove text, photos, videos or voice messages you sent with confirmation, immediately reclaiming storage."
       },
-      "tabs": {
-        "title": "Instant tab switching",
-        "desc": "Switch between Us, Chat and Memories without full-screen loading flashes."
+      "chatScroll": {
+        "title": "Clean boxless chat scrollbars",
+        "desc": "Subtle thin scrollbars match the theme without covering composer text when typing multi-line messages."
       },
-      "profile": {
-        "title": "Editable display name & release notes",
-        "desc": "Change your display name right in Settings, and reopen What's New anytime."
+      "storagePrune": {
+        "title": "Optional auto-prune for chat media",
+        "desc": "Opt in from Settings to link duplicates to Memories first and prune only oldest chat media when full—Memories stay untouched."
       }
     }
   }

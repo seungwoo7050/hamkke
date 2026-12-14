@@ -29,7 +29,10 @@ export function UpgradeHint({ usageKey }: { usageKey: UsageKey }) {
   const checkout = useStartCheckout();
   const canCheckout = useCanCheckoutHere();
 
-  const item = data && !data.premium ? data.items.find((i) => i.key === usageKey) : undefined;
+  const item =
+    data && !data.premium && !data.unlimited
+      ? data.items.find((i) => i.key === usageKey)
+      : undefined;
   if (!item || !isNearLimit(item)) return null;
 
   return (

@@ -32,7 +32,7 @@ describe("changelog 노출 판정", () => {
   it("패치 발행 이후 가입한 신규 계정은 팝업을 건너뛴다", () => {
     expect(
       shouldShowPatchNotes({
-        userCreatedAt: "2026-12-13T00:00:00.000Z",
+        userCreatedAt: LATEST_PATCH.publishedAt,
         lastSeenPatchVersion: null,
       }),
     ).toBe(false);

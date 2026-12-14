@@ -1,27 +1,27 @@
 // 패치노트 정적 매니페스트. 문구는 messages/ko.json·en.json의 changelog 네임스페이스 키로
 // 참조해 한국어·영어·의사로케일(e2e/i18n.spec.ts)이 모두 일관되게 렌더링된다.
 
-export type PatchItemIcon = "message" | "calendar" | "image" | "zap" | "user";
+export type PatchItemIcon = "message" | "calendar" | "image" | "zap" | "user" | "shield";
 
 export type PatchRelease = {
   version: string;
   /** 이 시각 이후 새로 가입한 사용자는 앱 자체가 처음이므로 팝업을 건너뛴다. */
   publishedAt: string;
   items: readonly {
-    key: "chat" | "anniversary" | "moments" | "tabs" | "profile";
+    key: "batchUpload" | "dedup" | "chatDelete" | "chatScroll" | "storagePrune";
     icon: PatchItemIcon;
   }[];
 };
 
 export const LATEST_PATCH: PatchRelease = {
-  version: "2026.12.1",
-  publishedAt: "2026-12-13T00:00:00.000Z",
+  version: "2026.12.2",
+  publishedAt: "2026-12-14T00:00:00.000Z",
   items: [
-    { key: "chat", icon: "message" },
-    { key: "anniversary", icon: "calendar" },
-    { key: "moments", icon: "image" },
-    { key: "tabs", icon: "zap" },
-    { key: "profile", icon: "user" },
+    { key: "batchUpload", icon: "image" },
+    { key: "dedup", icon: "zap" },
+    { key: "chatDelete", icon: "message" },
+    { key: "chatScroll", icon: "user" },
+    { key: "storagePrune", icon: "shield" },
   ],
 };
 
