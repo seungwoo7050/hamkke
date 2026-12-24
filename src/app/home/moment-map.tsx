@@ -541,7 +541,17 @@ export function MomentMap({
           attribution={tileConfig.attribution}
           url={tileConfig.url}
           maxZoom={tileConfig.maxZoom}
+          maxNativeZoom={tileConfig.maxNativeZoom}
         />
+        {tileConfig.labelUrl && (
+          <TileLayer
+            key={isDark ? "dark-ref" : "light-ref"}
+            url={tileConfig.labelUrl}
+            maxZoom={tileConfig.maxZoom}
+            maxNativeZoom={tileConfig.maxNativeZoom}
+            zIndex={2}
+          />
+        )}
         <ZoomControl position="topright" />
         <AttributionControl position="bottomright" prefix={false} />
 
