@@ -1,5 +1,8 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import ky from "ky";
 import pRetry, { AbortError } from "p-retry";
+import { yieldToMain } from "./media-thumbnail";
 import {
   MAX_UPLOAD_BYTES,
   MAX_UPLOAD_MB,
@@ -54,13 +57,40 @@ export async function putToPresignedUrl(
   );
 }
 
+const STREAM_HASH_THRESHOLD_BYTES = 25 * 1024 * 1024;
+const STREAM_HASH_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** 대용량 파일을 chunkBytes 단위로 스트리밍 해시해 모바일 Safari 100MB 힙 스파이크를 막는다. */
+export async function computeChunkedSha256(
+  file: Blob,
+  chunkBytes = STREAM_HASH_CHUNK_BYTES,
+): Promise<string | null> {
+  try {
+    const hasher = sha256.create();
+    for (let offset = 0; offset < file.size; offset += chunkBytes) {
+      const end = Math.min(file.size, offset + chunkBytes);
+      const buf = await file.slice(offset, end).arrayBuffer();
+      hasher.update(new Uint8Array(buf));
+      if (end < file.size) {
+        await yieldToMain();
+      }
+    }
+    return bytesToHex(hasher.digest());
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Web Crypto API로 파일의 SHA-256 소문자 64자 hex 해시를 계산한다.
- * 모바일 Safari OOM을 피하기 위해 호출 측에서 1개씩 순차 실행해야 하며,
+ * 25MB 초과 대용량 영상은 4MB 청크 스트리밍 해시로 OOM을 방지하고,
  * 비-HTTPS 로컬 LAN 등 crypto.subtle 미지원 환경에서는 null로 안전하게 폴백한다.
  */
 export async function computeFileSha256(file: Blob): Promise<string | null> {
   if (typeof crypto === "undefined" || !crypto.subtle) return null;
+  if (file.size > STREAM_HASH_THRESHOLD_BYTES) {
+    return computeChunkedSha256(file);
+  }
   try {
     const buffer = await file.arrayBuffer();
     const digest = await crypto.subtle.digest("SHA-256", buffer);

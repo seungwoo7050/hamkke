@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   acquireScreenWakeLock,
+  computeChunkedSha256,
   computeFileSha256,
   putToPresignedUrl,
   validateMediaFile,
@@ -93,6 +94,16 @@ describe("computeFileSha256", () => {
   it("crypto.subtle이 없는 비보안 컨텍스트에서는 예외 없이 null로 폴백한다", async () => {
     vi.stubGlobal("crypto", {});
     expect(await computeFileSha256(new Blob(["abc"]))).toBeNull();
+  });
+
+  it("청크 스트리밍 SHA-256 해시가 단일 버퍼 Web Crypto 해시와 정확히 일치한다", async () => {
+    const payload = new Uint8Array(64 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
+    const blob = new Blob([payload]);
+    const direct = await computeFileSha256(blob);
+    const chunked = await computeChunkedSha256(blob, 10_000);
+    expect(chunked).toMatch(FILE_HASH_REGEX);
+    expect(chunked).toBe(direct);
   });
 });
 
