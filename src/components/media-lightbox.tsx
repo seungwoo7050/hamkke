@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Calendar,
   ChevronLeft,
@@ -21,6 +21,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
+import { SPRING_GENTLE, useReducedMotionSafe } from "@/lib/motion";
 
 export type LightboxItem = {
   id: string;
@@ -129,7 +130,7 @@ function LightboxContent({
 }) {
   const t = useTranslations("lightbox");
   const fmt = useFormat();
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = useReducedMotionSafe();
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -139,19 +140,27 @@ function LightboxContent({
   const touchRef = useRef<{
     startX: number;
     startY: number;
+    lastY: number;
+    lastTime: number;
+    velocityY: number;
     lastTapAt: number;
     pinchStartDist: number | null;
     pinchStartZoom: number;
     panStart: { x: number; y: number };
     moved: boolean;
+    pointerDragging: boolean;
   }>({
     startX: 0,
     startY: 0,
+    lastY: 0,
+    lastTime: 0,
+    velocityY: 0,
     lastTapAt: 0,
     pinchStartDist: null,
     pinchStartZoom: 1,
     panStart: { x: 0, y: 0 },
     moved: false,
+    pointerDragging: false,
   });
   const activeThumbRef = useRef<HTMLButtonElement | null>(null);
 
@@ -187,19 +196,32 @@ function LightboxContent({
       ? `${current.lat.toFixed(4)}, ${current.lng.toFixed(4)}`
       : null);
   const hasLocation = current.lat != null && current.lng != null;
+  const ambientSrc = current.thumbUrl ?? (current.kind === "image" ? current.url : null);
+  const dragScale = zoom <= 1.05 ? Math.max(0.86, 1 - Math.abs(dragOffsetY) / 900) : 1;
+  const overlayOpacity =
+    Math.abs(dragOffsetY) > 0 ? Math.max(0.25, 1 - Math.abs(dragOffsetY) / 340) : 1;
 
   return (
     <>
       <DialogPrimitive.Overlay
         className="fixed inset-0 z-50 bg-zinc-900/95 transition-opacity"
         style={{
-          opacity: dragOffsetY > 0 ? Math.max(0.35, 1 - dragOffsetY / 320) : 1,
+          opacity: overlayOpacity,
         }}
       />
       <DialogPrimitive.Content
         aria-describedby={undefined}
         className="fixed inset-0 z-50 flex flex-col text-zinc-50 outline-none"
       >
+        {ambientSrc && !prefersReducedMotion && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={ambientSrc}
+            alt=""
+            aria-hidden
+            className="pointer-events-none fixed inset-0 z-0 size-full scale-110 object-cover opacity-25 blur-3xl"
+          />
+        )}
         <DialogPrimitive.Title className="sr-only">{t("title")}</DialogPrimitive.Title>
 
         {/* 상단 바 */}
@@ -308,6 +330,9 @@ function LightboxContent({
             if (!t0) return;
             touchRef.current.startX = t0.clientX;
             touchRef.current.startY = t0.clientY;
+            touchRef.current.lastY = t0.clientY;
+            touchRef.current.lastTime = performance.now();
+            touchRef.current.velocityY = 0;
             touchRef.current.panStart = { ...pan };
             touchRef.current.pinchStartDist = null;
             touchRef.current.moved = false;
@@ -330,6 +355,12 @@ function LightboxContent({
             }
             const t0 = e.touches[0];
             if (!t0) return;
+            const now = performance.now();
+            const dt = Math.max(1, now - touchRef.current.lastTime);
+            touchRef.current.velocityY = (t0.clientY - touchRef.current.lastY) / dt;
+            touchRef.current.lastY = t0.clientY;
+            touchRef.current.lastTime = now;
+
             const dx = t0.clientX - touchRef.current.startX;
             const dy = t0.clientY - touchRef.current.startY;
             if (Math.hypot(dx, dy) > 8) touchRef.current.moved = true;
@@ -339,7 +370,7 @@ function LightboxContent({
                 x: Math.max(-280, Math.min(280, touchRef.current.panStart.x + dx)),
                 y: Math.max(-280, Math.min(280, touchRef.current.panStart.y + dy)),
               });
-            } else if (dy > 16 && Math.abs(dy) > Math.abs(dx)) {
+            } else if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
               setDragOffsetY(dy);
             }
           }}
@@ -354,7 +385,10 @@ function LightboxContent({
             const dy = endTouch.clientY - touchRef.current.startY;
 
             if (zoom <= 1.05) {
-              if (dragOffsetY > DISMISS_DRAG_PX) {
+              if (
+                Math.abs(dragOffsetY) > DISMISS_DRAG_PX ||
+                (Math.abs(dragOffsetY) > 40 && Math.abs(touchRef.current.velocityY) > 0.55)
+              ) {
                 onClose();
                 return;
               }
@@ -381,6 +415,42 @@ function LightboxContent({
               }
             }
           }}
+          onPointerDown={(e) => {
+            if (e.pointerType === "touch" || zoom > 1.05 || e.button !== 0) return;
+            touchRef.current.startX = e.clientX;
+            touchRef.current.startY = e.clientY;
+            touchRef.current.lastY = e.clientY;
+            touchRef.current.lastTime = performance.now();
+            touchRef.current.velocityY = 0;
+            touchRef.current.pointerDragging = true;
+          }}
+          onPointerMove={(e) => {
+            if (e.pointerType === "touch" || !touchRef.current.pointerDragging || zoom > 1.05) {
+              return;
+            }
+            const now = performance.now();
+            const dt = Math.max(1, now - touchRef.current.lastTime);
+            touchRef.current.velocityY = (e.clientY - touchRef.current.lastY) / dt;
+            touchRef.current.lastY = e.clientY;
+            touchRef.current.lastTime = now;
+            const dy = e.clientY - touchRef.current.startY;
+            const dx = e.clientX - touchRef.current.startX;
+            if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+              setDragOffsetY(dy);
+            }
+          }}
+          onPointerUp={(e) => {
+            if (e.pointerType === "touch" || !touchRef.current.pointerDragging) return;
+            touchRef.current.pointerDragging = false;
+            if (
+              Math.abs(dragOffsetY) > DISMISS_DRAG_PX ||
+              (Math.abs(dragOffsetY) > 40 && Math.abs(touchRef.current.velocityY) > 0.55)
+            ) {
+              onClose();
+              return;
+            }
+            setDragOffsetY(0);
+          }}
         >
           {hasPrev && chromeVisible && (
             <Button
@@ -401,14 +471,17 @@ function LightboxContent({
               initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
               animate={{
                 opacity: 1,
-                scale: 1,
+                scale: dragScale,
                 y: dragOffsetY,
               }}
               exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
-              transition={{
-                duration: prefersReducedMotion ? 0.1 : 0.18,
-                ease: [0.32, 0.72, 0, 1],
-              }}
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0.08 }
+                  : dragOffsetY !== 0
+                    ? { duration: 0 }
+                    : SPRING_GENTLE
+              }
               className="flex max-h-full max-w-full items-center justify-center"
             >
               {current.kind === "video" ? (

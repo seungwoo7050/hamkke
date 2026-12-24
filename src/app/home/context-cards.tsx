@@ -29,7 +29,7 @@ import { useMyTimeZone, usePartnerName, useSpace } from "./space-context";
 const CAPSULE_FRESH_MS = 24 * 60 * 60 * 1000;
 
 const CARD_CLASS =
-  "bg-muted hover:bg-muted/70 duration-fast ease-standard flex w-full items-center gap-3 rounded-lg px-4 py-3.5 text-left transition-colors";
+  "bg-muted hover:bg-muted/70 duration-fast ease-standard flex w-full touch-manipulation items-center gap-3 rounded-2xl px-4 py-3.5 text-left transition-[background-color,transform] active:scale-[0.98]";
 
 function CardBody({
   icon,
@@ -65,7 +65,7 @@ function CardBody({
 // 스팟 그림(DESIGN.md §8) - 40px 칸 안에 비율을 지켜 넣는다.
 function SpotArt({ scene }: { scene: Scene }) {
   return (
-    <span className="bg-background/70 ring-border/50 flex size-10 items-center justify-center rounded-lg p-1 ring-1">
+    <span className="bg-background/70 ring-border/50 flex size-10 items-center justify-center rounded-[10px] p-1 ring-1">
       <SceneIllustration scene={scene} sizes="32px" className="size-8 object-contain" />
     </span>
   );

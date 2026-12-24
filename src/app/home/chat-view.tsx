@@ -18,6 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { cn } from "cn";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -35,6 +36,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useFormat } from "@/i18n/use-format";
 import { groupPositions } from "@/lib/chat-grouping";
 import { daysBetween, todayIn } from "@/lib/datetime";
+import { SPRING_SNAPPY, useReducedMotionSafe } from "@/lib/motion";
 import { useNow } from "@/lib/use-now";
 import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
 import { runUploadQueue } from "@/lib/upload-queue";
@@ -128,6 +130,7 @@ export function ChatView() {
   const { sendTyping, listenTyping } = useTypingChannel();
   const myTz = useMyTimeZone();
   const now = useNow();
+  const reduced = useReducedMotionSafe();
   const t = useTranslations("chat");
   const tc = useTranslations("common");
   const fmt = useFormat();
@@ -187,6 +190,7 @@ export function ChatView() {
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [animatedMessageIds, setAnimatedMessageIds] = useState<Set<string>>(() => new Set());
   const [deletingMessage, setDeletingMessage] = useState<{ id: string; isMedia: boolean } | null>(
     null,
   );
@@ -240,6 +244,12 @@ export function ChatView() {
 
   useSpaceBroadcast<ChatMessage>("message", (payload) => {
     const message = normalizeBroadcastMessage(payload);
+    setAnimatedMessageIds((prev) => {
+      if (prev.has(message.id)) return prev;
+      const next = new Set(prev);
+      next.add(message.id);
+      return next;
+    });
     upsertCachedMessages([message]);
     if (message.senderId !== currentUserId) markReadMutation.mutate();
   });
@@ -442,6 +452,7 @@ export function ChatView() {
   const sendMutation = useMutation(
     trpc.chat.send.mutationOptions({
       onSuccess: (message) => {
+        setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
         upsertCachedMessages([message]);
         setDraft("");
         if (textareaRef.current) {
@@ -495,7 +506,10 @@ export function ChatView() {
   );
   const sendImageMutation = useMutation(
     trpc.chat.sendImage.mutationOptions({
-      onSuccess: (message) => upsertCachedMessages([message]),
+      onSuccess: (message) => {
+        setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
+        upsertCachedMessages([message]);
+      },
     }),
   );
   const createVideoUploadUrlMutation = useMutation(
@@ -503,12 +517,18 @@ export function ChatView() {
   );
   const sendVideoMutation = useMutation(
     trpc.chat.sendVideo.mutationOptions({
-      onSuccess: (message) => upsertCachedMessages([message]),
+      onSuccess: (message) => {
+        setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
+        upsertCachedMessages([message]);
+      },
     }),
   );
   const sendSharedMediaMutation = useMutation(
     trpc.chat.sendSharedMedia.mutationOptions({
-      onSuccess: (message) => upsertCachedMessages([message]),
+      onSuccess: (message) => {
+        setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
+        upsertCachedMessages([message]);
+      },
     }),
   );
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -762,7 +782,10 @@ export function ChatView() {
   );
   const sendVoiceMutation = useMutation(
     trpc.chat.sendVoice.mutationOptions({
-      onSuccess: (message) => upsertCachedMessages([message]),
+      onSuccess: (message) => {
+        setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
+        upsertCachedMessages([message]);
+      },
     }),
   );
   const [isRecording, setIsRecording] = useState(false);
@@ -971,10 +994,21 @@ export function ChatView() {
                   {fmt.time(item.at, myTz)}
                 </time>
               );
+              const shouldAnimate = !reduced && animatedMessageIds.has(message.id);
+              const RowWrapper = shouldAnimate ? motion.div : "div";
+              const rowMotionProps = shouldAnimate
+                ? {
+                    initial: { opacity: 0, y: 10, scale: 0.98 },
+                    animate: { opacity: 1, y: 0, scale: 1 },
+                    transition: SPRING_SNAPPY,
+                  }
+                : {};
+
               return (
                 <div key={message.id} className="contents">
                   {divider}
-                  <div
+                  <RowWrapper
+                    {...rowMotionProps}
                     className={cn(
                       "flex flex-col gap-1",
                       position.first ? "mt-3" : "mt-1",
@@ -1093,7 +1127,7 @@ export function ChatView() {
                     {isMine && message.id === lastReadMineId && (
                       <span className="text-muted-foreground text-xs">{t("read")}</span>
                     )}
-                  </div>
+                  </RowWrapper>
                 </div>
               );
             })}

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import { Calendar, Film, MapPin, Pencil, Play, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
+import { useReducedMotionSafe } from "@/lib/motion";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { clampedHeightRatio, type EditorialBlock, type StoryChapter } from "./editorial-layout";
 import { LoadMore } from "./section";
@@ -35,19 +36,34 @@ function ProgressivePhoto({
   showDuration?: boolean;
 }) {
   const t = useTranslations("moments");
+  const reduced = useReducedMotionSafe();
   const thumbSrc = moment.thumbUrl ?? (moment.mediaKind === "image" ? moment.mediaUrl : null);
+  const [loaded, setLoaded] = useState(reduced);
+
+  const imgRef = useCallback((el: HTMLImageElement | null) => {
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, []);
 
   return (
     <>
       {thumbSrc ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
+          ref={imgRef}
           src={thumbSrc}
           alt={alt}
           decoding="async"
           loading={priority ? "eager" : "lazy"}
           fetchPriority={priority ? "high" : undefined}
-          className="size-full object-cover"
+          onLoad={() => setLoaded(true)}
+          onError={() => setLoaded(true)}
+          className={cn(
+            "size-full object-cover",
+            !reduced && "transition-opacity duration-[180ms]",
+            loaded ? "opacity-100" : "opacity-0",
+          )}
         />
       ) : (
         <div
@@ -111,7 +127,7 @@ const FeatureCard = memo(function FeatureCard({
         type="button"
         onClick={() => onOpen(moment.id)}
         aria-label={caption ?? t("viewOriginal")}
-        className="bg-muted relative block w-full overflow-hidden text-left"
+        className="bg-muted duration-fast ease-standard relative block w-full touch-manipulation overflow-hidden text-left transition-transform active:scale-[0.98]"
         style={{ aspectRatio: `1 / ${ratio}` }}
       >
         <ProgressivePhoto
@@ -169,7 +185,7 @@ const CleanMediaCell = memo(function CleanMediaCell({
       aria-label={moment.caption ?? t("viewOriginal")}
       style={style}
       className={cn(
-        "bg-muted relative block w-full overflow-hidden rounded-xl text-left ring-1 ring-black/6 ring-inset dark:ring-white/10",
+        "bg-muted duration-fast ease-standard relative block w-full touch-manipulation overflow-hidden rounded-xl text-left ring-1 ring-black/8 transition-transform ring-inset active:scale-[0.98] dark:ring-white/12",
         className,
       )}
     >
@@ -375,7 +391,7 @@ const CompactGridBlock = memo(function CompactGridBlock({
             type="button"
             onClick={() => onOpen(moment.id)}
             aria-label={moment.caption ?? t("viewOriginal")}
-            className="bg-muted relative aspect-square w-full overflow-hidden rounded-[6px] text-left ring-1 ring-black/6 ring-inset dark:ring-white/10"
+            className="bg-muted duration-fast ease-standard relative aspect-square w-full touch-manipulation overflow-hidden rounded-[6px] text-left ring-1 ring-black/8 transition-transform ring-inset active:scale-[0.98] dark:ring-white/12"
           >
             <ProgressivePhoto
               moment={moment}

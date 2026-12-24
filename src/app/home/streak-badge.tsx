@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { Flame } from "lucide-react";
 import { cn } from "cn";
+import { RollingNumber } from "@/components/ui/rolling-number";
 import { useTRPC } from "@/trpc/client";
 
 // 별도 "체크인" 버튼 없이 메시지를 보낸 날을 자동으로 활동일로 센다
@@ -33,7 +34,7 @@ export function StreakBadge() {
       title={activeToday ? t("activeToday") : t("keepGoing")}
     >
       <Flame className={cn("size-4", activeToday && "text-primary")} />
-      {t("days", { count: streak })}
+      <RollingNumber value={streak} format={(n) => t("days", { count: n })} />
     </span>
   );
 }

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, CheckCircle2, Clock, Inbox, MessageCircleQuestion } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/drawer";
 import { Textarea } from "@/components/ui/textarea";
 import { useFormat } from "@/i18n/use-format";
+import { SPRING_GENTLE, useReducedMotionSafe } from "@/lib/motion";
 import { useNow } from "@/lib/use-now";
 import { useTRPC } from "@/trpc/client";
 import { useSpaceBroadcast } from "./realtime-context";
@@ -112,6 +114,7 @@ export function QuestionMailboxSheet({
   const partnerName = usePartnerName();
   const names = fmt.particles(partnerName);
   const now = useNow();
+  const reduced = useReducedMotionSafe();
   const mailbox = useQuestionMailbox();
 
   const [activeDateKey, setActiveDateKey] = useState<string | null>(null);
@@ -218,7 +221,7 @@ export function QuestionMailboxSheet({
                     return (
                       <article
                         key={item.dateKey}
-                        className="bg-muted flex flex-col gap-2.5 rounded-lg px-4 py-3"
+                        className="bg-muted flex flex-col gap-2.5 rounded-2xl px-4 py-3"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
@@ -250,35 +253,41 @@ export function QuestionMailboxSheet({
                           </Button>
                         </div>
 
-                        {expanded && (
-                          <form
-                            className="flex flex-col gap-2.5 pt-1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!draft.trim()) return;
-                              answerMutation.mutate({
-                                dateKey: item.dateKey,
-                                content: draft.trim(),
-                              });
-                            }}
-                          >
-                            <Textarea
-                              value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
-                              maxLength={1000}
-                              placeholder={t("placeholder")}
-                              autoFocus
-                            />
-                            <p className="text-muted-foreground text-xs">{t("noEdit")}</p>
-                            <Button
-                              type="submit"
-                              size="default"
-                              disabled={!draft.trim() || answerMutation.isPending}
+                        <AnimatePresence initial={false}>
+                          {expanded && (
+                            <motion.form
+                              initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                              animate={reduced ? { opacity: 1 } : { opacity: 1, height: "auto" }}
+                              exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                              transition={reduced ? { duration: 0 } : SPRING_GENTLE}
+                              className="flex flex-col gap-2.5 overflow-hidden pt-1"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                if (!draft.trim()) return;
+                                answerMutation.mutate({
+                                  dateKey: item.dateKey,
+                                  content: draft.trim(),
+                                });
+                              }}
                             >
-                              {t("mailboxAnswerCta")}
-                            </Button>
-                          </form>
-                        )}
+                              <Textarea
+                                value={draft}
+                                onChange={(e) => setDraft(e.target.value)}
+                                maxLength={1000}
+                                placeholder={t("placeholder")}
+                                autoFocus
+                              />
+                              <p className="text-muted-foreground text-xs">{t("noEdit")}</p>
+                              <Button
+                                type="submit"
+                                size="default"
+                                disabled={!draft.trim() || answerMutation.isPending}
+                              >
+                                {t("mailboxAnswerCta")}
+                              </Button>
+                            </motion.form>
+                          )}
+                        </AnimatePresence>
                       </article>
                     );
                   })}

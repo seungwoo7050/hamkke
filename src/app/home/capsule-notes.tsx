@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { Lock, Mail, MailOpen, PlaneLanding, Trash2 } from "lucide-react";
 import { cn } from "cn";
 import { useTranslations } from "next-intl";
@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useFormat } from "@/i18n/use-format";
 import { toLocalInputValue } from "@/lib/datetime";
 import { bestTimes } from "@/lib/flight";
-import { SPRING } from "@/lib/motion";
+import { SPRING_GENTLE, useReducedMotionSafe } from "@/lib/motion";
 import { markCapsuleUnsealed, useUnsealedCapsules } from "@/lib/unsealed-capsules";
 import { useNow } from "@/lib/use-now";
 import { useTRPC } from "@/trpc/client";
@@ -188,12 +188,12 @@ function CapsuleLetter({
   content: string;
 }) {
   const t = useTranslations("capsule");
-  const reduce = useReducedMotion();
+  const reduce = useReducedMotionSafe();
   // 이 화면에서 직접 연 경우에만 펼침 모션 - 이미 열어둔 편지는 그대로 보인다.
   const [justOpened, setJustOpened] = useState(false);
 
   return (
-    <motion.article layout={!reduce} transition={SPRING} className="bg-muted rounded-lg">
+    <motion.article layout={!reduce} transition={SPRING_GENTLE} className="bg-muted rounded-2xl">
       <AnimatePresence initial={false} mode="popLayout">
         {sealed ? (
           <motion.button
@@ -205,7 +205,7 @@ function CapsuleLetter({
             }}
             exit={reduce ? undefined : { opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.12 }}
-            className="flex w-full items-center gap-3 px-4 py-3 text-left"
+            className="flex w-full touch-manipulation items-center gap-3 px-4 py-3 text-left transition-transform active:scale-[0.98]"
           >
             <span className="bg-background text-dusk-ink grid size-10 shrink-0 place-items-center rounded-full">
               <Mail className="size-5" />
@@ -232,7 +232,7 @@ function CapsuleLetter({
             <motion.p
               initial={reduce || !justOpened ? false : { clipPath: "inset(0 0 100% 0)", y: -4 }}
               animate={{ clipPath: "inset(0 0 0% 0)", y: 0 }}
-              transition={{ ...SPRING, delay: 0.08 }}
+              transition={reduce ? { duration: 0 } : { ...SPRING_GENTLE, delay: 0.08 }}
               className="text-foreground font-handwritten mt-1 text-lg leading-snug break-words whitespace-pre-wrap"
             >
               {content}

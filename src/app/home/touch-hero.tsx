@@ -10,7 +10,12 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { pickFlight } from "@/lib/flight";
-import { SPRING } from "@/lib/motion";
+import {
+  SPRING_BOUNCY,
+  SPRING_SNAPPY,
+  triggerLightHaptic,
+  useReducedMotionSafe,
+} from "@/lib/motion";
 import { useNow } from "@/lib/use-now";
 import { useTRPC } from "@/trpc/client";
 import { useFlights } from "./flights";
@@ -26,6 +31,7 @@ export function TouchHero() {
   const trpc = useTRPC();
   const { currentUserId, summary } = useSpace();
   const now = useNow();
+  const reduced = useReducedMotionSafe();
   const t = useTranslations("touch");
   const fmt = useFormat();
   const partnerName = usePartnerName();
@@ -46,9 +52,7 @@ export function TouchHero() {
         setSentCount((prev) => prev + 1);
         setJustSent(true);
         setPulseKey((prev) => prev + 1);
-        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-          navigator.vibrate(15);
-        }
+        triggerLightHaptic(12);
       },
       onError: () => {
         setSentCount((prev) => Math.max(0, prev - 1));
@@ -83,39 +87,56 @@ export function TouchHero() {
 
   return (
     <section aria-label={t("label")} className="mt-6 px-4">
-      <Button
-        type="button"
-        size="lg"
-        className="relative w-full overflow-hidden text-base"
-        disabled={sendMutation.isPending}
-        onClick={() => sendMutation.mutate()}
+      <motion.div
+        whileTap={reduced ? undefined : { scale: 0.97 }}
+        transition={SPRING_SNAPPY}
+        className="relative"
       >
-        <span className="relative inline-flex items-center justify-center">
-          <AnimatePresence>
-            {pulseKey > 0 && justSent && (
-              <motion.span
-                key={`ring-${pulseKey}`}
-                aria-hidden
-                className="pointer-events-none absolute inset-0 rounded-full border-2 border-current"
-                initial={{ scale: 0.85, opacity: 0.65 }}
-                animate={{ scale: 2.1, opacity: 0 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.55, ease: "easeOut" }}
-              />
-            )}
-          </AnimatePresence>
-          <motion.span
-            key={pulseKey}
-            initial={pulseKey > 0 ? { scale: 0.8 } : false}
-            animate={pulseKey > 0 ? { scale: [1, 1.32, 0.94, 1] } : { scale: 1 }}
-            transition={SPRING}
-            className="inline-flex"
-          >
-            <Heart className={cn("size-6 transition-colors", heartFilled && "fill-current")} />
-          </motion.span>
-        </span>
-        {justSent ? t("sent", { name: partnerName }) : t("send")}
-      </Button>
+        <Button
+          type="button"
+          size="lg"
+          className="relative w-full overflow-hidden rounded-2xl text-base"
+          disabled={sendMutation.isPending}
+          onClick={() => sendMutation.mutate()}
+        >
+          <span className="relative inline-flex items-center justify-center">
+            <AnimatePresence>
+              {!reduced && pulseKey > 0 && justSent && (
+                <>
+                  <motion.span
+                    key={`ring-ember-${pulseKey}`}
+                    aria-hidden
+                    className="border-ember pointer-events-none absolute inset-0 rounded-full border-2"
+                    initial={{ scale: 0.85, opacity: 0.7 }}
+                    animate={{ scale: 2.1, opacity: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.55, ease: "easeOut" }}
+                  />
+                  <motion.span
+                    key={`ring-glow-${pulseKey}`}
+                    aria-hidden
+                    className="border-glow pointer-events-none absolute inset-0 rounded-full border-2"
+                    initial={{ scale: 0.75, opacity: 0.65 }}
+                    animate={{ scale: 2.6, opacity: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.7, delay: 0.06, ease: "easeOut" }}
+                  />
+                </>
+              )}
+            </AnimatePresence>
+            <motion.span
+              key={pulseKey}
+              initial={!reduced && pulseKey > 0 ? { scale: 0.8 } : false}
+              animate={!reduced && pulseKey > 0 ? { scale: [1, 1.32, 0.94, 1] } : { scale: 1 }}
+              transition={reduced ? { duration: 0 } : SPRING_BOUNCY}
+              className="inline-flex"
+            >
+              <Heart className={cn("size-6 transition-colors", heartFilled && "fill-current")} />
+            </motion.span>
+          </span>
+          {justSent ? t("sent", { name: partnerName }) : t("send")}
+        </Button>
+      </motion.div>
       <p className="font-handwritten text-dusk-ink mt-2.5 min-h-7 text-lg">
         {partnerFlying
           ? // 비행 중엔 인터넷이 없을 수 있다 - 보낸 마음이 사라지지 않는다는 걸 먼저 말한다.

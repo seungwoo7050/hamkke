@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DateField, localTodayValue } from "@/components/ui/date-field";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
+import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly, daysBetween, todayIn } from "@/lib/datetime";
 import { useNow } from "@/lib/use-now";
@@ -74,11 +75,11 @@ export function CountdownTracker({ openAdd = false }: { openAdd?: boolean }) {
               setEditing(next);
             }
           }}
-          className="bg-sky-dusk cursor-pointer rounded-xl p-5 text-left"
+          className="bg-sky-dusk duration-fast cursor-pointer touch-manipulation rounded-2xl p-5 text-left transition-transform active:scale-[0.99]"
         >
           <p className="text-dusk-ink text-sm font-medium">{next.title}</p>
           <p className="text-foreground mt-1 text-5xl font-bold tracking-tight">
-            {fmt.ddayBig(next.days)}
+            <RollingNumber value={next.days} format={(n) => fmt.ddayBig(n)} />
           </p>
           <div className="mt-1 flex items-center justify-between">
             <p className="text-muted-foreground text-sm">
@@ -123,7 +124,9 @@ export function CountdownTracker({ openAdd = false }: { openAdd?: boolean }) {
             sub={fmt.ymd(c.target, { year: true })}
             end={
               <>
-                <span className="text-dusk-ink text-sm font-semibold">{fmt.dday(c.days)}</span>
+                <span className="text-dusk-ink text-sm font-semibold">
+                  <RollingNumber value={c.days} format={(n) => fmt.dday(n)} />
+                </span>
                 <Button
                   type="button"
                   variant="ghost"

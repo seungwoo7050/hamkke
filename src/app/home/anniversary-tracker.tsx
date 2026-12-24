@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DateField, localTodayValue } from "@/components/ui/date-field";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
+import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly, daysBetween, nextOccurrence, todayIn } from "@/lib/datetime";
 import { useNow } from "@/lib/use-now";
@@ -102,7 +103,9 @@ export function AnniversaryTracker({ openAdd = false }: { openAdd?: boolean }) {
                 sub={sub}
                 end={
                   <>
-                    <span className="text-dusk-ink text-sm font-semibold">{fmt.dday(a.days)}</span>
+                    <span className="text-dusk-ink text-sm font-semibold">
+                      <RollingNumber value={a.days} format={(n) => fmt.dday(n)} />
+                    </span>
                     <Button
                       type="button"
                       variant="ghost"
