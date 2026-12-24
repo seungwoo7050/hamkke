@@ -377,6 +377,9 @@ export function MomentMap({
   const [rewindTripIndex, setRewindTripIndex] = useState(0);
   const [rewindStopIndex, setRewindStopIndex] = useState(0);
   const [rewindCardIndex, setRewindCardIndex] = useState(0);
+  const [rewindInspectMomentId, setRewindInspectMomentId] = useState<string | null>(null);
+  const [rewindMapDrifted, setRewindMapDrifted] = useState(false);
+  const [rewindRecenterNonce, setRewindRecenterNonce] = useState(0);
   const [rewindPlaying, setRewindPlaying] = useState(false);
   const [rewindSpeed, setRewindSpeed] = useState<RewindSpeed>(1);
   const [rewindSound, setRewindSound] = useState(false);
@@ -448,6 +451,8 @@ export function MomentMap({
     lastStampCityRef.current = null;
     setRewindStopIndex(0);
     setRewindCardIndex(0);
+    setRewindInspectMomentId(null);
+    setRewindMapDrifted(false);
     setRewindPhase("dwelling");
     setRewindPlaying(true);
     triggerArrivalEffects(safeTripIndex, 0, true);
@@ -457,6 +462,8 @@ export function MomentMap({
     (nextStopIdx: number) => {
       setRewindStopIndex(nextStopIdx);
       setRewindCardIndex(0);
+      setRewindInspectMomentId(null);
+      setRewindMapDrifted(false);
       setRewindPhase("dwelling");
       triggerArrivalEffects(safeTripIndex, nextStopIdx, false);
     },
@@ -465,17 +472,22 @@ export function MomentMap({
 
   const handleAdvanceLeg = useCallback((fromStopIdx: number) => {
     setRewindStopIndex(fromStopIdx);
+    setRewindInspectMomentId(null);
     setRewindPhase("traveling");
   }, []);
 
   const handleFinishTrip = useCallback(() => {
     setRewindPlaying(false);
+    setRewindInspectMomentId(null);
+    setRewindMapDrifted(false);
     setRewindPhase("recap");
   }, []);
 
   const handleInspectStop = useCallback((idx: number) => {
     setRewindStopIndex(idx);
     setRewindCardIndex(0);
+    setRewindInspectMomentId(null);
+    setRewindMapDrifted(false);
     setRewindPhase("dwelling");
     setRewindPlaying(false);
   }, []);
@@ -484,6 +496,8 @@ export function MomentMap({
     (idx: number) => {
       setRewindStopIndex(idx);
       setRewindCardIndex(0);
+      setRewindInspectMomentId(null);
+      setRewindMapDrifted(false);
       setRewindPhase("dwelling");
       setRewindPlaying(false);
       triggerArrivalEffects(safeTripIndex, idx, false);
@@ -496,8 +510,22 @@ export function MomentMap({
     setRewindPhase("idle");
     setRewindStopIndex(0);
     setRewindCardIndex(0);
+    setRewindInspectMomentId(null);
+    setRewindMapDrifted(false);
     setStampInfo(null);
     lastStampCityRef.current = null;
+  }, []);
+
+  const handleTogglePlayRewind = useCallback(() => {
+    setRewindPlaying((prev) => {
+      const next = !prev;
+      if (next) {
+        setRewindInspectMomentId(null);
+        setRewindMapDrifted(false);
+        setRewindRecenterNonce((n) => n + 1);
+      }
+      return next;
+    });
   }, []);
 
   const distinctPlaceCount = useMemo(() => {
@@ -711,10 +739,14 @@ export function MomentMap({
             stopIndex={rewindStopIndex}
             isPlaying={rewindPlaying}
             speed={rewindSpeed}
+            inspectMomentId={rewindInspectMomentId}
+            recenterNonce={rewindRecenterNonce}
             onArriveStop={handleArriveStop}
             onAdvanceLeg={handleAdvanceLeg}
             onFinishTrip={handleFinishTrip}
             onInspectStop={handleInspectStop}
+            onSelectInspectMoment={setRewindInspectMomentId}
+            onMapDriftChange={setRewindMapDrifted}
             onUserInterrupt={() => setRewindPlaying(false)}
           />
         )}
@@ -984,11 +1016,21 @@ export function MomentMap({
             setRewindTripIndex(idx);
             setRewindStopIndex(0);
             setRewindCardIndex(0);
+            setRewindInspectMomentId(null);
+            setRewindMapDrifted(false);
           }}
           phase={rewindPhase}
           stopIndex={rewindStopIndex}
           cardIndex={rewindCardIndex}
-          onCardIndexChange={setRewindCardIndex}
+          inspectMomentId={rewindInspectMomentId}
+          mapDriftedAway={rewindMapDrifted}
+          onCardIndexChange={(idx) => {
+            setRewindCardIndex(idx);
+            setRewindInspectMomentId(null);
+          }}
+          onSelectInspectMoment={setRewindInspectMomentId}
+          onInspectStop={handleInspectStop}
+          onRecenter={() => setRewindRecenterNonce((n) => n + 1)}
           onAdvanceLeg={handleAdvanceLeg}
           onFinishTrip={handleFinishTrip}
           onManualInteract={() => setRewindPlaying(false)}
@@ -999,7 +1041,7 @@ export function MomentMap({
           stampInfo={stampInfo}
           hasStaticPreview={Boolean(activeItem && activeCarousel)}
           onStart={handleStartRewind}
-          onTogglePlay={() => setRewindPlaying((p) => !p)}
+          onTogglePlay={handleTogglePlayRewind}
           onScrubStop={handleScrubStop}
           onToggleSpeed={() => setRewindSpeed((s) => (s === 1 ? 2 : 1))}
           onToggleSound={() => setRewindSound((s) => !s)}

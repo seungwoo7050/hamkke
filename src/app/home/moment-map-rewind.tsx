@@ -2,7 +2,17 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import L, { latLngBounds } from "leaflet";
-import { Film, Pause, Play, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
+import {
+  Crosshair,
+  Film,
+  Maximize2,
+  Pause,
+  Play,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslations } from "next-intl";
 import { useMap } from "react-leaflet";
@@ -12,6 +22,7 @@ import { MagneticScrubber } from "@/components/ui/magnetic-scrubber";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
+import { distanceKm } from "@/lib/geo";
 import {
   SPRING_GENTLE,
   SPRING_SNAPPY,
@@ -19,6 +30,7 @@ import {
   useReducedMotionSafe,
 } from "@/lib/motion";
 import {
+  formatDwellDurationMinutes,
   interpolatePathAt,
   selectStopHighlights,
   type SkyMood,
@@ -135,6 +147,17 @@ function createBreadcrumbIcon(stop: TripStop, idx: number): L.DivIcon {
   });
 }
 
+function createMicroPinIcon(selected: boolean): L.DivIcon {
+  const size = selected ? 16 : 12;
+  const bg = selected ? "var(--color-ember)" : "var(--dusk-ink, #4b4468)";
+  return L.divIcon({
+    className: "",
+    html: `<span style="display:block;width:${size}px;height:${size}px;border-radius:9999px;background:${bg};border:2px solid var(--background);box-shadow:0 2px 6px rgba(24,24,27,0.34);transition:transform 150ms ease;"></span>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+  });
+}
+
 function createArrivalRippleIcon(): L.DivIcon {
   return L.divIcon({
     className: "",
@@ -150,10 +173,14 @@ export function RewindImperativeLayer({
   stopIndex,
   isPlaying,
   speed,
+  inspectMomentId,
+  recenterNonce,
   onArriveStop,
   onAdvanceLeg,
   onFinishTrip,
   onInspectStop,
+  onSelectInspectMoment,
+  onMapDriftChange,
   onUserInterrupt,
 }: {
   trip: TravelTrip;
@@ -161,27 +188,38 @@ export function RewindImperativeLayer({
   stopIndex: number;
   isPlaying: boolean;
   speed: RewindSpeed;
+  inspectMomentId: string | null;
+  recenterNonce: number;
   onArriveStop: (stopIdx: number) => void;
   onAdvanceLeg: (nextStopIdx: number) => void;
   onFinishTrip: () => void;
   onInspectStop: (stopIdx: number) => void;
+  onSelectInspectMoment: (momentId: string) => void;
+  onMapDriftChange: (drifted: boolean) => void;
   onUserInterrupt: () => void;
 }) {
   const map = useMap();
   const reduced = useReducedMotionSafe();
 
   const completedLayerRef = useRef<L.LayerGroup | null>(null);
+  const inspectLayerRef = useRef<L.LayerGroup | null>(null);
   const activePolylineRef = useRef<L.Polyline | null>(null);
   const vehicleMarkerRef = useRef<L.Marker | null>(null);
   const rippleMarkerRef = useRef<L.Marker | null>(null);
   const programmaticMoveRef = useRef(false);
   const rafRef = useRef<number | null>(null);
+  const legProgressRef = useRef(0);
+  const legKeyRef = useRef("");
+  const pausedLatLngRef = useRef<[number, number] | null>(null);
+  const lastCenteredInspectIdRef = useRef<string | null>(null);
 
   const callbacksRef = useRef({
     onArriveStop,
     onAdvanceLeg,
     onFinishTrip,
     onInspectStop,
+    onSelectInspectMoment,
+    onMapDriftChange,
     onUserInterrupt,
   });
   useEffect(() => {
@@ -190,9 +228,19 @@ export function RewindImperativeLayer({
       onAdvanceLeg,
       onFinishTrip,
       onInspectStop,
+      onSelectInspectMoment,
+      onMapDriftChange,
       onUserInterrupt,
     };
-  }, [onArriveStop, onAdvanceLeg, onFinishTrip, onInspectStop, onUserInterrupt]);
+  }, [
+    onArriveStop,
+    onAdvanceLeg,
+    onFinishTrip,
+    onInspectStop,
+    onSelectInspectMoment,
+    onMapDriftChange,
+    onUserInterrupt,
+  ]);
 
   // 하이라이트 썸네일 전체 프리로드 (카드 전환 시 깜빡임 방지)
   useEffect(() => {
@@ -212,6 +260,7 @@ export function RewindImperativeLayer({
   // Leaflet 명령형 레이어 생성/정리
   useEffect(() => {
     const completed = L.layerGroup().addTo(map);
+    const inspect = L.layerGroup().addTo(map);
     const activeLine = L.polyline([], {
       color: "#f2653a",
       weight: 3.5,
@@ -220,12 +269,14 @@ export function RewindImperativeLayer({
     }).addTo(map);
 
     completedLayerRef.current = completed;
+    inspectLayerRef.current = inspect;
     activePolylineRef.current = activeLine;
 
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
       completed.remove();
+      inspect.remove();
       activeLine.remove();
       vehicleMarkerRef.current?.remove();
       vehicleMarkerRef.current = null;
@@ -234,20 +285,60 @@ export function RewindImperativeLayer({
     };
   }, [map]);
 
-  // 사용자 직접 제스처(드래그/줌) 감지 시 즉시 일시정지
+  // 사용자 직접 제스처(드래그/줌) 감지 시 일시정지 + 일시정지 중 이탈(120m 초과) 감지
   useEffect(() => {
     if (phase === "idle" || phase === "recap") return;
     const handleGesture = () => {
       if (programmaticMoveRef.current) return;
       callbacksRef.current.onUserInterrupt();
     };
+    const handleMoveEnd = () => {
+      if (programmaticMoveRef.current || isPlaying) return;
+      const stop = trip.stops[stopIndex];
+      const anchor =
+        phase === "traveling" && pausedLatLngRef.current
+          ? { lat: pausedLatLngRef.current[0], lng: pausedLatLngRef.current[1] }
+          : stop
+            ? { lat: stop.lat, lng: stop.lng }
+            : null;
+      if (!anchor) return;
+      const c = map.getCenter();
+      const drifted = distanceKm({ lat: c.lat, lng: c.lng }, anchor) > 0.12;
+      callbacksRef.current.onMapDriftChange(drifted);
+    };
     map.on("dragstart", handleGesture);
     map.on("zoomstart", handleGesture);
+    map.on("moveend", handleMoveEnd);
     return () => {
       map.off("dragstart", handleGesture);
       map.off("zoomstart", handleGesture);
+      map.off("moveend", handleMoveEnd);
     };
-  }, [map, phase]);
+  }, [map, phase, isPlaying, trip, stopIndex]);
+
+  // 명시적 복귀(Recenter) 요청 시 활성 스팟 또는 일시정지 차량 좌표로 부드럽게 이동
+  useEffect(() => {
+    if (recenterNonce === 0 || phase === "idle" || phase === "recap") return;
+    const stop = trip.stops[stopIndex];
+    const target: [number, number] | null =
+      phase === "traveling" && pausedLatLngRef.current
+        ? pausedLatLngRef.current
+        : stop
+          ? [stop.lat, stop.lng]
+          : null;
+    if (!target) return;
+
+    programmaticMoveRef.current = true;
+    map.flyTo(target, Math.max(map.getZoom(), 13), {
+      duration: reduced ? 0 : 0.45,
+      animate: !reduced,
+    });
+    const timer = setTimeout(() => {
+      programmaticMoveRef.current = false;
+      callbacksRef.current.onMapDriftChange(false);
+    }, 520);
+    return () => clearTimeout(timer);
+  }, [recenterNonce, map, phase, trip, stopIndex, reduced]);
 
   // 완료된 구간 그리기 + 도착 스팟 리플·카메라 이동
   useEffect(() => {
@@ -256,6 +347,9 @@ export function RewindImperativeLayer({
     completed.clearLayers();
 
     if (phase === "idle") {
+      legKeyRef.current = "";
+      legProgressRef.current = 0;
+      pausedLatLngRef.current = null;
       activePolylineRef.current?.setLatLngs([]);
       vehicleMarkerRef.current?.remove();
       vehicleMarkerRef.current = null;
@@ -269,12 +363,13 @@ export function RewindImperativeLayer({
     for (let i = 0; i < completedLegCount; i++) {
       const leg = trip.legs[i];
       if (!leg) continue;
-      L.polyline(leg.path, {
+      const line = L.polyline(leg.path, {
         color: "#f2653a",
         weight: 2.5,
         opacity: 0.45,
         lineCap: "round",
       }).addTo(completed);
+      line.on("click", () => callbacksRef.current.onInspectStop(i + 1));
     }
 
     // 지나온 스팟 미니 폴라로이드 브레드크럼 (클릭 시 해당 스팟 탐색)
@@ -311,6 +406,9 @@ export function RewindImperativeLayer({
 
     const stop = trip.stops[stopIndex];
     if (phase === "dwelling" && stop) {
+      legKeyRef.current = "";
+      legProgressRef.current = 0;
+      pausedLatLngRef.current = null;
       activePolylineRef.current?.setLatLngs([]);
       vehicleMarkerRef.current?.remove();
       vehicleMarkerRef.current = null;
@@ -335,7 +433,59 @@ export function RewindImperativeLayer({
     }
   }, [map, phase, stopIndex, trip, reduced]);
 
-  // Traveling 단계: requestAnimationFrame으로 마커·폴리라인 직접 구동 (setState 없음)
+  // 일시정지 스팟 상세 탐색(Inspect Mode): 스팟 내 개별 GPS 미세 핀 + 미세 동선 표시
+  useEffect(() => {
+    const inspect = inspectLayerRef.current;
+    if (!inspect) return;
+    inspect.clearLayers();
+
+    const stop = trip.stops[stopIndex];
+    if (phase !== "dwelling" || isPlaying || !stop) {
+      lastCenteredInspectIdRef.current = null;
+      return;
+    }
+
+    const activeId = inspectMomentId ?? stop.coverMoment.id;
+    const coords = stop.moments.map((m) => [m.lat, m.lng] as [number, number]);
+    const hasDistinctCoords = coords.some(
+      (c, i) =>
+        i > 0 &&
+        distanceKm({ lat: c[0], lng: c[1] }, { lat: coords[0]![0], lng: coords[0]![1] }) > 0.005,
+    );
+
+    if (hasDistinctCoords) {
+      L.polyline(coords, {
+        color: "#4b4468",
+        weight: 1.5,
+        opacity: 0.55,
+        dashArray: "3 4",
+      }).addTo(inspect);
+    }
+
+    for (const m of stop.moments) {
+      const selected = m.id === activeId;
+      const pin = L.marker([m.lat, m.lng], {
+        icon: createMicroPinIcon(selected),
+        zIndexOffset: selected ? 120 : 10,
+      }).addTo(inspect);
+      pin.on("click", () => callbacksRef.current.onSelectInspectMoment(m.id));
+    }
+
+    if (inspectMomentId && lastCenteredInspectIdRef.current !== inspectMomentId) {
+      lastCenteredInspectIdRef.current = inspectMomentId;
+      const targetMoment = stop.moments.find((m) => m.id === inspectMomentId);
+      if (targetMoment) {
+        programmaticMoveRef.current = true;
+        map.panTo([targetMoment.lat, targetMoment.lng], { animate: !reduced });
+        const timer = setTimeout(() => {
+          programmaticMoveRef.current = false;
+        }, 350);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [map, phase, isPlaying, trip, stopIndex, inspectMomentId, reduced]);
+
+  // Traveling 단계: requestAnimationFrame + legProgressRef로 정확한 진행률 보존
   useEffect(() => {
     if (phase !== "traveling") return;
     const leg = trip.legs[stopIndex];
@@ -352,35 +502,57 @@ export function RewindImperativeLayer({
       return;
     }
 
-    const first = leg.path[0]!;
-    const icon = createTransportIcon(leg.mode, leg.bearingDeg);
-    if (vehicleMarkerRef.current) {
-      vehicleMarkerRef.current.setLatLng(first);
-      vehicleMarkerRef.current.setIcon(icon);
-    } else {
-      vehicleMarkerRef.current = L.marker(first, { icon, interactive: false }).addTo(map);
+    const legKey = `${trip.id}:${stopIndex}`;
+    const isFreshLeg = legKeyRef.current !== legKey;
+    if (isFreshLeg) {
+      legKeyRef.current = legKey;
+      legProgressRef.current = 0;
     }
 
-    const legBounds = latLngBounds(leg.path).pad(0.24);
-    programmaticMoveRef.current = true;
-    map.fitBounds(legBounds, { animate: true, maxZoom: 14 });
-    const moveClearTimer = setTimeout(() => {
-      programmaticMoveRef.current = false;
-    }, 500);
+    const initialState = interpolatePathAt(leg.path, legProgressRef.current);
+    pausedLatLngRef.current = initialState.latLng;
+    activePolylineRef.current?.setLatLngs(initialState.partialPath);
+
+    const icon = createTransportIcon(leg.mode, initialState.bearingDeg);
+    if (vehicleMarkerRef.current) {
+      vehicleMarkerRef.current.setLatLng(initialState.latLng);
+      vehicleMarkerRef.current.setIcon(icon);
+    } else {
+      vehicleMarkerRef.current = L.marker(initialState.latLng, {
+        icon,
+        interactive: false,
+      }).addTo(map);
+    }
+
+    let moveClearTimer: ReturnType<typeof setTimeout> | null = null;
+    if (isFreshLeg || isPlaying) {
+      const legBounds = latLngBounds(leg.path).pad(0.24);
+      programmaticMoveRef.current = true;
+      map.fitBounds(legBounds, { animate: true, maxZoom: 14 });
+      moveClearTimer = setTimeout(() => {
+        programmaticMoveRef.current = false;
+      }, 500);
+    }
 
     const baseDurationMs = leg.mode === "flight" ? 2100 : leg.mode === "transit" ? 1750 : 1400;
     const durationMs = baseDurationMs / speed;
-    let startTime: number | null = null;
+    let lastTime: number | null = null;
     let cancelled = false;
 
     const tick = (now: number) => {
       if (cancelled) return;
-      if (startTime === null) startTime = now;
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / durationMs);
+      if (lastTime === null) lastTime = now;
+      const dt = Math.max(0, now - lastTime);
+      lastTime = now;
 
-      const { latLng, partialPath, bearingDeg } = interpolatePathAt(leg.path, progress);
+      legProgressRef.current = Math.min(1, legProgressRef.current + dt / durationMs);
+      const { latLng, partialPath, bearingDeg } = interpolatePathAt(
+        leg.path,
+        legProgressRef.current,
+      );
+      pausedLatLngRef.current = latLng;
       activePolylineRef.current?.setLatLngs(partialPath);
+
       const marker = vehicleMarkerRef.current;
       if (marker) {
         marker.setLatLng(latLng);
@@ -391,7 +563,8 @@ export function RewindImperativeLayer({
         }
       }
 
-      if (progress >= 1) {
+      if (legProgressRef.current >= 1) {
+        legKeyRef.current = "";
         callbacksRef.current.onArriveStop(targetIdx);
         return;
       }
@@ -402,15 +575,11 @@ export function RewindImperativeLayer({
 
     if (isPlaying) {
       rafRef.current = requestAnimationFrame(tick);
-    } else {
-      const mid = interpolatePathAt(leg.path, 0.5);
-      activePolylineRef.current?.setLatLngs(mid.partialPath);
-      vehicleMarkerRef.current?.setLatLng(mid.latLng);
     }
 
     return () => {
       cancelled = true;
-      clearTimeout(moveClearTimer);
+      if (moveClearTimer) clearTimeout(moveClearTimer);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
@@ -438,10 +607,19 @@ function formatStampMonthYear(epochMs: number): string {
     .toUpperCase();
 }
 
+function formatClockHm(epochMs: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(epochMs));
+}
+
 function StopPolaroidCard({
   stop,
   stopIdx,
   cardIndex,
+  overrideMomentId,
   isPlaying,
   speed,
   onCardIndexChange,
@@ -452,6 +630,7 @@ function StopPolaroidCard({
   stop: TripStop;
   stopIdx: number;
   cardIndex: number;
+  overrideMomentId?: string | null;
   isPlaying: boolean;
   speed: RewindSpeed;
   onCardIndexChange: (nextIdx: number) => void;
@@ -465,7 +644,10 @@ function StopPolaroidCard({
   const highlights = useMemo(() => selectStopHighlights(stop.moments, 5), [stop.moments]);
   const safeIdx =
     highlights.length > 0 ? Math.max(0, Math.min(highlights.length - 1, cardIndex)) : 0;
-  const activeMoment = highlights[safeIdx] ?? stop.coverMoment;
+  const overrideMoment = overrideMomentId
+    ? (stop.moments.find((m) => m.id === overrideMomentId) ?? null)
+    : null;
+  const activeMoment = overrideMoment ?? highlights[safeIdx] ?? stop.coverMoment;
   const thumbSrc =
     activeMoment.thumbUrl ?? (activeMoment.mediaKind === "image" ? activeMoment.mediaUrl : null);
 
@@ -693,7 +875,12 @@ export function RewindOverlay({
   phase,
   stopIndex,
   cardIndex,
+  inspectMomentId,
+  mapDriftedAway,
   onCardIndexChange,
+  onSelectInspectMoment,
+  onInspectStop,
+  onRecenter,
   onAdvanceLeg,
   onFinishTrip,
   onManualInteract,
@@ -718,7 +905,12 @@ export function RewindOverlay({
   phase: RewindPhase;
   stopIndex: number;
   cardIndex: number;
+  inspectMomentId: string | null;
+  mapDriftedAway: boolean;
   onCardIndexChange: (idx: number) => void;
+  onSelectInspectMoment: (momentId: string) => void;
+  onInspectStop: (stopIdx: number) => void;
+  onRecenter: () => void;
   onAdvanceLeg: (fromStopIdx: number) => void;
   onFinishTrip: () => void;
   onManualInteract: () => void;
@@ -754,8 +946,16 @@ export function RewindOverlay({
   if (!trip) return null;
 
   const activeStop = trip.stops[stopIndex] ?? trip.stops[0];
-
+  const activeLeg = phase === "traveling" ? (trip.legs[stopIndex] ?? null) : null;
+  const legFromStop = activeLeg ? (trip.stops[stopIndex] ?? null) : null;
+  const legToStop = activeLeg ? (trip.stops[stopIndex + 1] ?? null) : null;
   const showPolaroid = phase === "dwelling" && activeStop;
+  const showStopInspectTray = phase === "dwelling" && !isPlaying && activeStop;
+  const showLegInspector = phase === "traveling" && !isPlaying && activeLeg;
+  const selectedInspectId = inspectMomentId ?? activeStop?.coverMoment.id ?? null;
+  const dwellMinutes = activeStop
+    ? formatDwellDurationMinutes(activeStop.startAt, activeStop.endAt)
+    : 0;
 
   return (
     <>
@@ -950,6 +1150,7 @@ export function RewindOverlay({
                   stop={activeStop}
                   stopIdx={stopIndex}
                   cardIndex={cardIndex}
+                  overrideMomentId={!isPlaying ? inspectMomentId : null}
                   isPlaying={isPlaying}
                   speed={speed}
                   onCardIndexChange={onCardIndexChange}
@@ -966,6 +1167,44 @@ export function RewindOverlay({
               </div>
             )}
           </AnimatePresence>
+
+          {showLegInspector && activeLeg && legFromStop && legToStop && (
+            <div className="bg-background/92 border-border/80 shadow-soft pointer-events-auto mb-2 flex w-full max-w-md items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs backdrop-blur-md">
+              <div className="min-w-0 flex-1 truncate">
+                <span className="text-foreground font-semibold">
+                  {legFromStop.placeName ?? t("rewindJumpDeparture")}
+                </span>
+                <span className="text-muted-foreground mx-1">→</span>
+                <span className="text-foreground font-semibold">
+                  {legToStop.placeName ?? t("rewindJumpArrival")}
+                </span>
+                <span className="text-muted-foreground ml-1.5">
+                  · {fmt.distance(activeLeg.distanceKm)} ·{" "}
+                  {activeLeg.mode === "flight"
+                    ? t("rewindModeFlight")
+                    : activeLeg.mode === "transit"
+                      ? t("rewindModeTransit")
+                      : t("rewindModeWalk")}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onInspectStop(stopIndex)}
+                  className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
+                >
+                  {t("rewindJumpDeparture")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInspectStop(stopIndex + 1)}
+                  className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
+                >
+                  {t("rewindJumpArrival")}
+                </button>
+              </div>
+            </div>
+          )}
 
           <motion.div
             layout={!reduced}
@@ -1011,15 +1250,18 @@ export function RewindOverlay({
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
-                    size="icon-xs"
-                    className="shrink-0 rounded-full"
-                    aria-label={isPlaying ? t("rewindPause") : t("rewindPlay")}
+                    size="xs"
+                    className="h-7 shrink-0 rounded-full px-2.5 text-[11px] font-semibold"
+                    aria-label={isPlaying ? t("rewindPause") : t("rewindResume")}
                     onClick={onTogglePlay}
                   >
                     {isPlaying ? (
                       <Pause className="size-3.5" />
                     ) : (
-                      <Play className="ml-0.5 size-3.5 fill-current" />
+                      <>
+                        <Play className="size-3 fill-current" />
+                        <span>{t("rewindResume")}</span>
+                      </>
                     )}
                   </Button>
 
@@ -1031,6 +1273,17 @@ export function RewindOverlay({
                       ariaLabel={t("rewindScrubber")}
                     />
                   </div>
+
+                  {!isPlaying && mapDriftedAway && (
+                    <button
+                      type="button"
+                      onClick={onRecenter}
+                      className="bg-muted text-foreground hover:bg-muted/80 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold"
+                    >
+                      <Crosshair className="size-3" />
+                      <span>{t("rewindRecenter")}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1075,6 +1328,74 @@ export function RewindOverlay({
                     <RollingNumber value={cumulativeKm} format={(n) => fmt.distance(n)} />
                   </span>
                 </div>
+
+                {showStopInspectTray && activeStop && (
+                  <div className="border-border/60 mt-0.5 flex flex-col gap-1.5 border-t pt-2">
+                    <div className="text-muted-foreground flex items-center justify-between gap-2 px-0.5 text-[11px]">
+                      <span className="truncate">
+                        {formatClockHm(activeStop.startAt)} – {formatClockHm(activeStop.endAt)}
+                        {dwellMinutes > 0 &&
+                          ` · ${t("rewindDwellMinutes", { minutes: dwellMinutes })}`}
+                        {" · "}
+                        {t("rewindStopTotal", { count: activeStop.moments.length })}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("rewindOpenLightbox")}
+                        onClick={() => onOpenStopMoment(activeStop, selectedInspectId ?? undefined)}
+                      >
+                        <Maximize2 className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div
+                      aria-label={t("rewindInspectFilmstrip")}
+                      className="chat-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5"
+                    >
+                      {activeStop.moments.map((m) => {
+                        const selected = m.id === selectedInspectId;
+                        const src = m.thumbUrl ?? (m.mediaKind === "image" ? m.mediaUrl : null);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            aria-label={m.caption ?? t("viewOriginal")}
+                            onClick={() => {
+                              if (selected) {
+                                onOpenStopMoment(activeStop, m.id);
+                              } else {
+                                triggerLightHaptic();
+                                onSelectInspectMoment(m.id);
+                              }
+                            }}
+                            className={cn(
+                              "relative size-10 shrink-0 overflow-hidden rounded-lg transition-all",
+                              selected
+                                ? "ring-primary scale-105 opacity-100 ring-2"
+                                : "opacity-65 hover:opacity-100",
+                            )}
+                          >
+                            {src ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={src}
+                                alt=""
+                                decoding="async"
+                                className="size-full object-cover"
+                              />
+                            ) : (
+                              <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                                <Film className="size-3.5" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </motion.div>

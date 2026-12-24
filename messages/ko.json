@@ -472,7 +472,14 @@
     "rewindStopTotal": "{count}장",
     "rewindPrevPhoto": "이전 사진",
     "rewindNextPhoto": "다음 사진",
-    "rewindVisitedStop": "{place} 다시 보기"
+    "rewindVisitedStop": "{place} 다시 보기",
+    "rewindResume": "이어서 보기",
+    "rewindRecenter": "위치로 복귀",
+    "rewindDwellMinutes": "{minutes}분",
+    "rewindJumpDeparture": "출발지",
+    "rewindJumpArrival": "도착지",
+    "rewindInspectFilmstrip": "스팟 사진 전체 보기",
+    "rewindOpenLightbox": "크게 보기"
   },
   "meetups": {
     "title": "함께한 곳",
