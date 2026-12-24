@@ -12,10 +12,29 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const UPLOAD_URL_EXPIRY_SECONDS = 5 * 60;
-const DOWNLOAD_URL_EXPIRY_SECONDS = 60 * 60;
+const DOWNLOAD_BUCKET_SECONDS = 6 * 60 * 60;
+const DOWNLOAD_URL_EXPIRY_SECONDS = 12 * 60 * 60;
+const DOWNLOAD_CACHE_CONTROL = "private, max-age=21600, immutable";
+const MAX_DOWNLOAD_URL_CACHE = 2000;
 
-function createR2Client() {
-  return new S3Client({
+type CachedClient = {
+  fingerprint: string;
+  client: S3Client;
+};
+
+let cachedClient: CachedClient | null = null;
+const downloadUrlCache = new Map<string, string>();
+
+function getEnvFingerprint() {
+  return `${process.env.R2_ACCOUNT_ID ?? ""}:${process.env.R2_ACCESS_KEY_ID ?? ""}:${process.env.R2_SECRET_ACCESS_KEY ?? ""}`;
+}
+
+function getR2Client() {
+  const fingerprint = getEnvFingerprint();
+  if (cachedClient && cachedClient.fingerprint === fingerprint) {
+    return cachedClient.client;
+  }
+  const client = new S3Client({
     region: "auto",
     endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
     credentials: {
@@ -28,12 +47,19 @@ function createR2Client() {
     // 기능을 지원하지 않으므로 비활성화한다.
     requestChecksumCalculation: "WHEN_REQUIRED",
   });
+  cachedClient = { fingerprint, client };
+  return client;
+}
+
+function currentSigningBucket(nowMs: number) {
+  const bucketSec = Math.floor(nowMs / 1000 / DOWNLOAD_BUCKET_SECONDS) * DOWNLOAD_BUCKET_SECONDS;
+  return { bucketSec, signingDate: new Date(bucketSec * 1000) };
 }
 
 // size는 클라이언트가 신고한 바이트 수. 서명에 content-length가 들어가서 실제로
 // 다른 크기를 PUT하면 R2가 403을 돌려준다(상한은 src/lib/upload-limits.ts).
 export async function createUploadUrl(key: string, contentType: string, size: number) {
-  const client = createR2Client();
+  const client = getR2Client();
   return getSignedUrl(
     client,
     new PutObjectCommand({
@@ -46,20 +72,43 @@ export async function createUploadUrl(key: string, contentType: string, size: nu
   );
 }
 
-export async function createDownloadUrl(key: string) {
-  const client = createR2Client();
-  return getSignedUrl(
+/**
+ * 6시간 UTC 버킷으로 정렬된 결정적 Presigned GET URL을 발급한다.
+ * 같은 버킷 내 재조회·새로고침 시 URL과 X-Amz-Date가 변하지 않아 브라우저
+ * HTTP 캐시(private, max-age=21600, immutable)가 그대로 적중한다.
+ */
+export async function createDownloadUrl(key: string, nowMs = Date.now()) {
+  const { bucketSec, signingDate } = currentSigningBucket(nowMs);
+  const bucketName = process.env.R2_BUCKET_NAME ?? "";
+  const cacheKey = `${getEnvFingerprint()}:${bucketSec}:${bucketName}:${key}`;
+  const cached = downloadUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  const client = getR2Client();
+  const url = await getSignedUrl(
     client,
-    new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }),
+    new GetObjectCommand({
+      Bucket: bucketName,
+      Key: key,
+      ResponseCacheControl: DOWNLOAD_CACHE_CONTROL,
+    }),
     {
       expiresIn: DOWNLOAD_URL_EXPIRY_SECONDS,
+      signingDate,
     },
   );
+
+  if (downloadUrlCache.size >= MAX_DOWNLOAD_URL_CACHE) {
+    const oldest = downloadUrlCache.keys().next().value;
+    if (oldest !== undefined) downloadUrlCache.delete(oldest);
+  }
+  downloadUrlCache.set(cacheKey, url);
+  return url;
 }
 
 /** 올라간 오브젝트의 크기·형식. 없으면 null(업로드 주소만 받고 안 올린 경우). */
 export async function headUpload(key: string) {
-  const client = createR2Client();
+  const client = getR2Client();
   try {
     const res = await client.send(
       new HeadObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }),
@@ -75,7 +124,7 @@ export async function headUpload(key: string) {
 
 /** 없는 키를 지워도 성공(R2가 204)이라 재시도해도 안전하다. */
 export async function deleteUpload(key: string) {
-  const client = createR2Client();
+  const client = getR2Client();
   await client.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
 }
 
@@ -83,7 +132,7 @@ export async function deleteUpload(key: string) {
 export async function deleteUploads(keys: string[]) {
   const unique = [...new Set(keys.filter(Boolean))];
   if (unique.length === 0) return 0;
-  const client = createR2Client();
+  const client = getR2Client();
   const Bucket = process.env.R2_BUCKET_NAME;
   let deleted = 0;
   for (let i = 0; i < unique.length; i += 1000) {
@@ -109,7 +158,7 @@ export async function readObjectRange(
   endInclusive: number,
 ): Promise<Uint8Array | null> {
   if (start < 0 || endInclusive < start) return null;
-  const client = createR2Client();
+  const client = getR2Client();
   try {
     const res = await client.send(
       new GetObjectCommand({
@@ -137,7 +186,7 @@ export async function readObjectRange(
 
 /** 임시 경로의 파일을 정식 경로로 옮긴다(복사 후 임시 파일 삭제). 형식 등 메타데이터는 그대로. */
 export async function promoteUpload(pendingKey: string, finalKey: string) {
-  const client = createR2Client();
+  const client = getR2Client();
   const Bucket = process.env.R2_BUCKET_NAME;
   await client.send(
     new CopyObjectCommand({ Bucket, Key: finalKey, CopySource: `${Bucket}/${pendingKey}` }),
@@ -147,7 +196,7 @@ export async function promoteUpload(pendingKey: string, finalKey: string) {
 
 /** 접두사 아래 파일을 전부 지운다(목록 1000개씩 받아 일괄 삭제). 지운 개수를 돌려준다. */
 export async function deletePrefix(prefix: string) {
-  const client = createR2Client();
+  const client = getR2Client();
   const Bucket = process.env.R2_BUCKET_NAME;
   let deleted = 0;
   let ContinuationToken: string | undefined;
