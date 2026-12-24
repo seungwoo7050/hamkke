@@ -477,11 +477,44 @@ html:lang(en) {
 .rewind-stamp-thump {
   animation: rewind-stamp-thump 1200ms var(--ease-standard) both;
 }
+@keyframes rewind-ken-burns {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.045);
+  }
+}
+@keyframes rewind-story-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.rewind-ken-burns {
+  animation: rewind-ken-burns 2.8s linear forwards;
+}
+.rewind-story-fill {
+  transform-origin: left center;
+  animation-name: rewind-story-fill;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
 @media (prefers-reduced-motion: reduce) {
   .rewind-shutter-flash,
   .rewind-arrival-ripple,
   .rewind-stamp-thump {
     animation: none;
     opacity: 0;
+  }
+  .rewind-ken-burns {
+    animation: none;
+    transform: none;
+  }
+  .rewind-story-fill {
+    animation: none;
+    transform: scaleX(1);
   }
 }

@@ -467,7 +467,12 @@
     "rewindEmptyTitle": "아직 지도에 남은 발자취가 없어요",
     "rewindModeFlight": "비행",
     "rewindModeTransit": "이동",
-    "rewindModeWalk": "도보"
+    "rewindModeWalk": "도보",
+    "rewindHighlightCount": "{current} / {total}",
+    "rewindStopTotal": "{count}장",
+    "rewindPrevPhoto": "이전 사진",
+    "rewindNextPhoto": "다음 사진",
+    "rewindVisitedStop": "{place} 다시 보기"
   },
   "meetups": {
     "title": "함께한 곳",

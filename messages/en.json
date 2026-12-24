@@ -467,7 +467,12 @@
     "rewindEmptyTitle": "No spots on the map yet",
     "rewindModeFlight": "Flight",
     "rewindModeTransit": "Transit",
-    "rewindModeWalk": "Walk"
+    "rewindModeWalk": "Walk",
+    "rewindHighlightCount": "{current} / {total}",
+    "rewindStopTotal": "{count, plural, one {# item} other {# items}}",
+    "rewindPrevPhoto": "Previous photo",
+    "rewindNextPhoto": "Next photo",
+    "rewindVisitedStop": "Inspect {place}"
   },
   "meetups": {
     "title": "Places we've been",

@@ -12,9 +12,15 @@ import { MagneticScrubber } from "@/components/ui/magnetic-scrubber";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
-import { SPRING_GENTLE, SPRING_SNAPPY, useReducedMotionSafe } from "@/lib/motion";
+import {
+  SPRING_GENTLE,
+  SPRING_SNAPPY,
+  triggerLightHaptic,
+  useReducedMotionSafe,
+} from "@/lib/motion";
 import {
   interpolatePathAt,
+  selectStopHighlights,
   type SkyMood,
   type TransportMode,
   type TravelTrip,
@@ -108,6 +114,27 @@ function createTransportIcon(mode: TransportMode, bearingDeg: number): L.DivIcon
   });
 }
 
+function escapeAttr(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+}
+
+function createBreadcrumbIcon(stop: TripStop, idx: number): L.DivIcon {
+  const thumb =
+    stop.coverMoment.thumbUrl ??
+    (stop.coverMoment.mediaKind === "image" ? stop.coverMoment.mediaUrl : null);
+  const tilt = idx % 2 === 0 ? -5 : 5;
+  const inner = thumb
+    ? `<img src="${escapeAttr(thumb)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+    : `<span style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;background:#18181b;color:#fafafa;font-size:10px;">▶</span>`;
+
+  return L.divIcon({
+    className: "",
+    html: `<div style="width:26px;height:26px;border-radius:5px;overflow:hidden;border:2px solid var(--background);box-shadow:0 3px 8px rgba(24,24,27,0.28);transform:rotate(${tilt}deg);background:var(--muted);">${inner}</div>`,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+  });
+}
+
 function createArrivalRippleIcon(): L.DivIcon {
   return L.divIcon({
     className: "",
@@ -126,6 +153,7 @@ export function RewindImperativeLayer({
   onArriveStop,
   onAdvanceLeg,
   onFinishTrip,
+  onInspectStop,
   onUserInterrupt,
 }: {
   trip: TravelTrip;
@@ -136,6 +164,7 @@ export function RewindImperativeLayer({
   onArriveStop: (stopIdx: number) => void;
   onAdvanceLeg: (nextStopIdx: number) => void;
   onFinishTrip: () => void;
+  onInspectStop: (stopIdx: number) => void;
   onUserInterrupt: () => void;
 }) {
   const map = useMap();
@@ -152,6 +181,7 @@ export function RewindImperativeLayer({
     onArriveStop,
     onAdvanceLeg,
     onFinishTrip,
+    onInspectStop,
     onUserInterrupt,
   });
   useEffect(() => {
@@ -159,20 +189,22 @@ export function RewindImperativeLayer({
       onArriveStop,
       onAdvanceLeg,
       onFinishTrip,
+      onInspectStop,
       onUserInterrupt,
     };
-  }, [onArriveStop, onAdvanceLeg, onFinishTrip, onUserInterrupt]);
+  }, [onArriveStop, onAdvanceLeg, onFinishTrip, onInspectStop, onUserInterrupt]);
 
-  // 썸네일 프리로드
+  // 하이라이트 썸네일 전체 프리로드 (카드 전환 시 깜빡임 방지)
   useEffect(() => {
     if (phase === "idle" || typeof window === "undefined") return;
     for (const stop of trip.stops) {
-      const src =
-        stop.coverMoment.thumbUrl ??
-        (stop.coverMoment.mediaKind === "image" ? stop.coverMoment.mediaUrl : null);
-      if (src) {
-        const img = new window.Image();
-        img.src = src;
+      const highlights = selectStopHighlights(stop.moments, 5);
+      for (const moment of highlights) {
+        const src = moment.thumbUrl ?? (moment.mediaKind === "image" ? moment.mediaUrl : null);
+        if (src) {
+          const img = new window.Image();
+          img.src = src;
+        }
       }
     }
   }, [phase, trip]);
@@ -243,6 +275,19 @@ export function RewindImperativeLayer({
         opacity: 0.45,
         lineCap: "round",
       }).addTo(completed);
+    }
+
+    // 지나온 스팟 미니 폴라로이드 브레드크럼 (클릭 시 해당 스팟 탐색)
+    const visitedCount = phase === "recap" ? trip.stops.length : Math.max(0, stopIndex);
+    for (let i = 0; i < visitedCount; i++) {
+      const visitedStop = trip.stops[i];
+      if (!visitedStop) continue;
+      const crumb = L.marker([visitedStop.lat, visitedStop.lng], {
+        icon: createBreadcrumbIcon(visitedStop, i),
+        keyboard: true,
+        title: visitedStop.placeName ?? "",
+      }).addTo(completed);
+      crumb.on("click", () => callbacksRef.current.onInspectStop(i));
     }
 
     if (phase === "recap") {
@@ -371,20 +416,6 @@ export function RewindImperativeLayer({
     };
   }, [phase, stopIndex, trip, isPlaying, speed, map, reduced]);
 
-  // Dwelling 단계: 머문 뒤 다음 구간 또는 리캡으로 진행
-  useEffect(() => {
-    if (phase !== "dwelling" || !isPlaying) return;
-    const dwellMs = (reduced ? 1200 : 2600) / speed;
-    const timer = setTimeout(() => {
-      if (stopIndex < trip.stops.length - 1) {
-        callbacksRef.current.onAdvanceLeg(stopIndex);
-      } else {
-        callbacksRef.current.onFinishTrip();
-      }
-    }, dwellMs);
-    return () => clearTimeout(timer);
-  }, [phase, isPlaying, speed, stopIndex, trip.stops.length, reduced]);
-
   return null;
 }
 
@@ -410,18 +441,64 @@ function formatStampMonthYear(epochMs: number): string {
 function StopPolaroidCard({
   stop,
   stopIdx,
+  cardIndex,
+  isPlaying,
+  speed,
+  onCardIndexChange,
+  onAdvanceNext,
+  onManualInteract,
   onOpenMoment,
 }: {
   stop: TripStop;
   stopIdx: number;
-  onOpenMoment: (stop: TripStop) => void;
+  cardIndex: number;
+  isPlaying: boolean;
+  speed: RewindSpeed;
+  onCardIndexChange: (nextIdx: number) => void;
+  onAdvanceNext: () => void;
+  onManualInteract: () => void;
+  onOpenMoment: (stop: TripStop, momentId: string) => void;
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
   const reduced = useReducedMotionSafe();
-  const moment = stop.coverMoment;
-  const thumbSrc = moment.thumbUrl ?? (moment.mediaKind === "image" ? moment.mediaUrl : null);
+  const highlights = useMemo(() => selectStopHighlights(stop.moments, 5), [stop.moments]);
+  const safeIdx =
+    highlights.length > 0 ? Math.max(0, Math.min(highlights.length - 1, cardIndex)) : 0;
+  const activeMoment = highlights[safeIdx] ?? stop.coverMoment;
+  const thumbSrc =
+    activeMoment.thumbUrl ?? (activeMoment.mediaKind === "image" ? activeMoment.mediaUrl : null);
+
+  const slotMs = (highlights.length <= 1 ? (reduced ? 1200 : 2400) : reduced ? 800 : 1150) / speed;
+
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const didSwipeRef = useRef(false);
+
+  // 적응형 머무름 타이머 (재생 중일 때만 다음 컷 또는 다음 구간으로 자동 진행)
+  useEffect(() => {
+    if (!isPlaying || highlights.length === 0) return;
+    const timer = setTimeout(() => {
+      if (safeIdx < highlights.length - 1) {
+        onCardIndexChange(safeIdx + 1);
+      } else {
+        onAdvanceNext();
+      }
+    }, slotMs);
+    return () => clearTimeout(timer);
+  }, [isPlaying, safeIdx, highlights.length, slotMs, onCardIndexChange, onAdvanceNext]);
+
   const tiltDeg = reduced ? 0 : stopIdx % 2 === 0 ? -1.4 : 1.4;
+  const upcoming1 = safeIdx + 1 < highlights.length ? highlights[safeIdx + 1] : null;
+  const upcoming2 = safeIdx + 2 < highlights.length ? highlights[safeIdx + 2] : null;
+
+  const stepCut = (delta: number) => {
+    if (highlights.length <= 1) return;
+    const next = Math.max(0, Math.min(highlights.length - 1, safeIdx + delta));
+    if (next === safeIdx) return;
+    triggerLightHaptic();
+    onManualInteract();
+    onCardIndexChange(next);
+  };
 
   return (
     <motion.div
@@ -431,66 +508,179 @@ function StopPolaroidCard({
       exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
       transition={SPRING_SNAPPY}
       style={{ transform: `rotate(${tiltDeg}deg)` }}
-      className="bg-background/95 border-border/80 shadow-elevated relative mx-auto mb-2.5 w-52 rounded-xl border p-2 backdrop-blur-md"
+      className="relative mx-auto mb-2.5 w-54"
     >
-      {/* 상단 반투명 마스킹 테이프 SVG */}
-      <svg
-        aria-hidden
-        viewBox="0 0 64 16"
-        className="pointer-events-none absolute -top-2.5 left-1/2 h-4 w-14 -translate-x-1/2 opacity-80"
-      >
-        <path
-          d="M3 2 L61 1 L59 14 L1 15 Z"
-          fill="color-mix(in srgb, var(--color-glow) 45%, var(--background))"
-          stroke="color-mix(in srgb, var(--border) 60%, transparent)"
-          strokeWidth="0.8"
+      {/* 덱 깊이감을 주는 뒤쪽 폴라로이드 카드(최대 2장) */}
+      {!reduced && upcoming2 && (
+        <div
+          aria-hidden
+          style={{
+            transform: `translateY(11px) scale(0.89) rotate(${stopIdx % 2 === 0 ? -4.5 : 4.5}deg)`,
+          }}
+          className="bg-background/85 border-border/70 shadow-soft pointer-events-none absolute inset-0 rounded-xl border"
         />
-      </svg>
+      )}
+      {!reduced && upcoming1 && (
+        <div
+          aria-hidden
+          style={{
+            transform: `translateY(6px) scale(0.94) rotate(${stopIdx % 2 === 0 ? 3.2 : -3.2}deg)`,
+          }}
+          className="bg-background/90 border-border/75 shadow-soft pointer-events-none absolute inset-0 rounded-xl border"
+        />
+      )}
 
-      <button
-        type="button"
-        onClick={() => onOpenMoment(stop)}
-        aria-label={moment.caption ?? t("viewOriginal")}
-        className="bg-muted relative block aspect-[4/3] w-full overflow-hidden rounded-lg ring-1 ring-black/8 active:scale-[0.98] dark:ring-white/10"
-      >
-        {thumbSrc ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={thumbSrc}
-            alt={moment.caption ?? t("altDefault")}
-            decoding="async"
-            className="size-full object-cover"
+      <div className="bg-background/95 border-border/80 shadow-elevated relative rounded-xl border p-2 backdrop-blur-md">
+        {/* 상단 반투명 마스킹 테이프 SVG */}
+        <svg
+          aria-hidden
+          viewBox="0 0 64 16"
+          className="pointer-events-none absolute -top-2.5 left-1/2 z-10 h-4 w-14 -translate-x-1/2 opacity-80"
+        >
+          <path
+            d="M3 2 L61 1 L59 14 L1 15 Z"
+            fill="color-mix(in srgb, var(--color-glow) 45%, var(--background))"
+            stroke="color-mix(in srgb, var(--border) 60%, transparent)"
+            strokeWidth="0.8"
           />
-        ) : (
-          <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
-            <Film className="size-5 opacity-80" />
-          </span>
-        )}
-        {stop.moments.length > 1 && (
-          <span className="absolute right-1.5 bottom-1.5 rounded-full bg-zinc-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-50 tabular-nums">
-            +{stop.moments.length - 1}
-          </span>
-        )}
-      </button>
+        </svg>
 
-      <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
-        <div className="min-w-0 flex-1">
-          <p className="text-foreground truncate text-xs font-semibold">
-            {stop.placeName ?? fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
-          </p>
-          <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
-            {moment.caption?.trim() || fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
-          </p>
-        </div>
-        {stop.isTogether && (
-          <span
-            title={t("rewindTogether")}
-            className="bg-glow/35 text-foreground inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-          >
-            <span className="bg-ember inline-block size-1.5 rounded-full" />
-            <span className="bg-dusk-ink inline-block size-1.5 rounded-full" />
-          </span>
+        {/* 인스타그램 스토리 스타일 세그먼트 프로그레스 바 */}
+        {highlights.length > 1 && (
+          <div aria-hidden className="mb-1.5 flex items-center gap-1 px-0.5">
+            {highlights.map((h, idx) => {
+              const done = idx < safeIdx;
+              const active = idx === safeIdx;
+              return (
+                <div key={h.id} className="bg-muted h-[2px] flex-1 overflow-hidden rounded-full">
+                  {done ? (
+                    <div className="bg-ember size-full rounded-full" />
+                  ) : active ? (
+                    <div
+                      key={`${stop.id}-${h.id}-${safeIdx}`}
+                      style={{
+                        animationDuration: `${slotMs}ms`,
+                        animationPlayState: isPlaying ? "running" : "paused",
+                      }}
+                      className="rewind-story-fill bg-ember size-full rounded-full"
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         )}
+
+        <div
+          className="bg-muted relative aspect-[4/3] w-full touch-pan-y overflow-hidden rounded-lg ring-1 ring-black/8 dark:ring-white/10"
+          onPointerDown={(e) => {
+            swipeStartRef.current = { x: e.clientX, y: e.clientY };
+            didSwipeRef.current = false;
+          }}
+          onPointerUp={(e) => {
+            const start = swipeStartRef.current;
+            swipeStartRef.current = null;
+            if (!start) return;
+            const dx = e.clientX - start.x;
+            const dy = e.clientY - start.y;
+            if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+              didSwipeRef.current = true;
+              stepCut(dx < 0 ? 1 : -1);
+            }
+          }}
+        >
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.button
+              key={activeMoment.id}
+              type="button"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20, scale: 0.98 }}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, x: -28, rotate: -7 }}
+              transition={reduced ? { duration: 0.12 } : SPRING_SNAPPY}
+              onClick={(e) => {
+                if (didSwipeRef.current) {
+                  didSwipeRef.current = false;
+                  return;
+                }
+                if (highlights.length > 1) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                  if (relX < 0.25 && safeIdx > 0) {
+                    stepCut(-1);
+                    return;
+                  }
+                  if (relX > 0.75 && safeIdx < highlights.length - 1) {
+                    stepCut(1);
+                    return;
+                  }
+                }
+                onOpenMoment(stop, activeMoment.id);
+              }}
+              aria-label={activeMoment.caption ?? t("viewOriginal")}
+              className="relative block size-full overflow-hidden text-left"
+            >
+              {activeMoment.mediaKind === "video" && isPlaying ? (
+                <video
+                  src={activeMoment.mediaUrl}
+                  poster={activeMoment.thumbUrl ?? undefined}
+                  muted
+                  playsInline
+                  autoPlay
+                  loop
+                  className="size-full object-cover"
+                />
+              ) : thumbSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={thumbSrc}
+                  alt={activeMoment.caption ?? t("altDefault")}
+                  decoding="async"
+                  style={
+                    !reduced ? { animationPlayState: isPlaying ? "running" : "paused" } : undefined
+                  }
+                  className={cn(
+                    "size-full object-cover",
+                    !reduced && isPlaying && "rewind-ken-burns",
+                  )}
+                />
+              ) : (
+                <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                  <Film className="size-5 opacity-80" />
+                </span>
+              )}
+            </motion.button>
+          </AnimatePresence>
+
+          {highlights.length > 1 && (
+            <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-full bg-zinc-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-50 tabular-nums">
+              {t("rewindHighlightCount", { current: safeIdx + 1, total: highlights.length })}
+              {stop.moments.length > highlights.length
+                ? ` · ${t("rewindStopTotal", { count: stop.moments.length })}`
+                : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
+          <div className="min-w-0 flex-1">
+            <p className="text-foreground truncate text-xs font-semibold">
+              {stop.placeName ?? fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
+            </p>
+            <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
+              {activeMoment.caption?.trim() ||
+                fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
+            </p>
+          </div>
+          {stop.isTogether && (
+            <span
+              title={t("rewindTogether")}
+              className="bg-glow/35 text-foreground inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+            >
+              <span className="bg-ember inline-block size-1.5 rounded-full" />
+              <span className="bg-dusk-ink inline-block size-1.5 rounded-full" />
+            </span>
+          )}
+        </div>
       </div>
     </motion.div>
   );
@@ -502,6 +692,11 @@ export function RewindOverlay({
   onSelectTrip,
   phase,
   stopIndex,
+  cardIndex,
+  onCardIndexChange,
+  onAdvanceLeg,
+  onFinishTrip,
+  onManualInteract,
   isPlaying,
   speed,
   soundEnabled,
@@ -522,6 +717,11 @@ export function RewindOverlay({
   onSelectTrip: (idx: number) => void;
   phase: RewindPhase;
   stopIndex: number;
+  cardIndex: number;
+  onCardIndexChange: (idx: number) => void;
+  onAdvanceLeg: (fromStopIdx: number) => void;
+  onFinishTrip: () => void;
+  onManualInteract: () => void;
   isPlaying: boolean;
   speed: RewindSpeed;
   soundEnabled: boolean;
@@ -535,7 +735,7 @@ export function RewindOverlay({
   onToggleSound: () => void;
   onReplay: () => void;
   onClose: () => void;
-  onOpenStopMoment: (stop: TripStop) => void;
+  onOpenStopMoment: (stop: TripStop, momentId?: string) => void;
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
@@ -749,6 +949,18 @@ export function RewindOverlay({
                 <StopPolaroidCard
                   stop={activeStop}
                   stopIdx={stopIndex}
+                  cardIndex={cardIndex}
+                  isPlaying={isPlaying}
+                  speed={speed}
+                  onCardIndexChange={onCardIndexChange}
+                  onAdvanceNext={() => {
+                    if (stopIndex < trip.stops.length - 1) {
+                      onAdvanceLeg(stopIndex);
+                    } else {
+                      onFinishTrip();
+                    }
+                  }}
+                  onManualInteract={onManualInteract}
                   onOpenMoment={onOpenStopMoment}
                 />
               </div>

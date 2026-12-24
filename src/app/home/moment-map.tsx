@@ -376,6 +376,7 @@ export function MomentMap({
   const [rewindPhase, setRewindPhase] = useState<RewindPhase>("idle");
   const [rewindTripIndex, setRewindTripIndex] = useState(0);
   const [rewindStopIndex, setRewindStopIndex] = useState(0);
+  const [rewindCardIndex, setRewindCardIndex] = useState(0);
   const [rewindPlaying, setRewindPlaying] = useState(false);
   const [rewindSpeed, setRewindSpeed] = useState<RewindSpeed>(1);
   const [rewindSound, setRewindSound] = useState(false);
@@ -446,6 +447,7 @@ export function MomentMap({
     if (!activeTrip || activeTrip.stops.length === 0) return;
     lastStampCityRef.current = null;
     setRewindStopIndex(0);
+    setRewindCardIndex(0);
     setRewindPhase("dwelling");
     setRewindPlaying(true);
     triggerArrivalEffects(safeTripIndex, 0, true);
@@ -454,6 +456,7 @@ export function MomentMap({
   const handleArriveStop = useCallback(
     (nextStopIdx: number) => {
       setRewindStopIndex(nextStopIdx);
+      setRewindCardIndex(0);
       setRewindPhase("dwelling");
       triggerArrivalEffects(safeTripIndex, nextStopIdx, false);
     },
@@ -470,9 +473,17 @@ export function MomentMap({
     setRewindPhase("recap");
   }, []);
 
+  const handleInspectStop = useCallback((idx: number) => {
+    setRewindStopIndex(idx);
+    setRewindCardIndex(0);
+    setRewindPhase("dwelling");
+    setRewindPlaying(false);
+  }, []);
+
   const handleScrubStop = useCallback(
     (idx: number) => {
       setRewindStopIndex(idx);
+      setRewindCardIndex(0);
       setRewindPhase("dwelling");
       setRewindPlaying(false);
       triggerArrivalEffects(safeTripIndex, idx, false);
@@ -484,6 +495,7 @@ export function MomentMap({
     setRewindPlaying(false);
     setRewindPhase("idle");
     setRewindStopIndex(0);
+    setRewindCardIndex(0);
     setStampInfo(null);
     lastStampCityRef.current = null;
   }, []);
@@ -702,6 +714,7 @@ export function MomentMap({
             onArriveStop={handleArriveStop}
             onAdvanceLeg={handleAdvanceLeg}
             onFinishTrip={handleFinishTrip}
+            onInspectStop={handleInspectStop}
             onUserInterrupt={() => setRewindPlaying(false)}
           />
         )}
@@ -970,9 +983,15 @@ export function MomentMap({
           onSelectTrip={(idx) => {
             setRewindTripIndex(idx);
             setRewindStopIndex(0);
+            setRewindCardIndex(0);
           }}
           phase={rewindPhase}
           stopIndex={rewindStopIndex}
+          cardIndex={rewindCardIndex}
+          onCardIndexChange={setRewindCardIndex}
+          onAdvanceLeg={handleAdvanceLeg}
+          onFinishTrip={handleFinishTrip}
+          onManualInteract={() => setRewindPlaying(false)}
           isPlaying={rewindPlaying}
           speed={rewindSpeed}
           soundEnabled={rewindSound}
@@ -986,7 +1005,9 @@ export function MomentMap({
           onToggleSound={() => setRewindSound((s) => !s)}
           onReplay={handleStartRewind}
           onClose={handleCloseRewind}
-          onOpenStopMoment={(stop) => onOpenMoment(stop.coverMoment.id, stop.moments)}
+          onOpenStopMoment={(stop, momentId) =>
+            onOpenMoment(momentId ?? stop.coverMoment.id, stop.moments)
+          }
         />
       )}
     </div>
