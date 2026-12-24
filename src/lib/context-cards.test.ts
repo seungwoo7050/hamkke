@@ -30,6 +30,26 @@ describe("selectContextCards", () => {
     ).toEqual(["question", "countdown"]);
   });
 
+  it("질문 사서함은 오늘의 질문 다음, D-day 앞에 들어간다", () => {
+    expect(
+      selectContextCards({
+        ...none,
+        pendingQuestion: { partnerAnswered: false },
+        mailboxQuestions: 2,
+        nextCountdown: { title: "다음 만남", days: 10 },
+      }).map((c) => c.kind),
+    ).toEqual(["question", "question-mailbox"]);
+
+    expect(
+      selectContextCards({
+        ...none,
+        pendingQuestion: null,
+        mailboxQuestions: 1,
+        nextCountdown: { title: "다음 만남", days: 10 },
+      }).map((c) => c.kind),
+    ).toEqual(["question-mailbox", "countdown"]);
+  });
+
   it("같은 날 기념일이 둘이면 둘 다 카드가 되고 나머지는 밀린다", () => {
     const cards = selectContextCards({
       ...none,

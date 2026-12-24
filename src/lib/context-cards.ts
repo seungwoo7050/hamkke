@@ -14,6 +14,7 @@ export type ContextCard =
   | { kind: "anniversary"; title: string }
   | { kind: "capsule"; count: number }
   | { kind: "question"; partnerAnswered: boolean }
+  | { kind: "question-mailbox"; count: number }
   | { kind: "countdown"; title: string; days: number }
   | { kind: "setup-anniversary" }
   | { kind: "setup-meetup" };
@@ -25,6 +26,8 @@ export type ContextInputs = {
   arrivedCapsules: number;
   /** 오늘의 질문에 내가 아직 답하지 않았으면 채운다 */
   pendingQuestion: { partnerAnswered: boolean } | null;
+  /** 지나간 질문 중 상대만 답해 사서함에 쌓인 질문 수 */
+  mailboxQuestions?: number;
   /** 지금 다룰 항공편(src/lib/flight.ts pickFlight) */
   flight?: { kind: FlightCardKind; flightId: string } | null;
   /** 가장 가까운 앞으로의 카운트다운 */
@@ -44,6 +47,9 @@ export function selectContextCards(input: ContextInputs): ContextCard[] {
   if (input.arrivedCapsules > 0) cards.push({ kind: "capsule", count: input.arrivedCapsules });
   if (flight?.kind === "flight-departing") cards.push(flight);
   if (input.pendingQuestion) cards.push({ kind: "question", ...input.pendingQuestion });
+  if ((input.mailboxQuestions ?? 0) > 0) {
+    cards.push({ kind: "question-mailbox", count: input.mailboxQuestions! });
+  }
   if (input.nextCountdown) cards.push({ kind: "countdown", ...input.nextCountdown });
   if (input.setup?.needsMeetupDate) cards.push({ kind: "setup-meetup" });
   if (input.setup?.needsAnniversary) cards.push({ kind: "setup-anniversary" });

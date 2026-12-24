@@ -5,6 +5,7 @@ import type { Check } from "@/server/rate-limit";
 // 닿지 않게 넉넉히, 스크립트로 DB·Realtime·푸시를 채우는 것은 막을 만큼.
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+export const QUESTION_REMIND_COOLDOWN_MS = 12 * 60 * MINUTE;
 
 export const REQUEST_LIMITS = {
   chatMessage: [
@@ -41,6 +42,8 @@ export const REQUEST_LIMITS = {
     { max: 20, windowMs: 10 * MINUTE },
     { max: 60, windowMs: DAY },
   ],
+  // 사서함 수동 답변 요청(콕 찌르기)은 12시간에 한 번만 보낼 수 있게 제한한다.
+  questionRemind: [{ max: 1, windowMs: QUESTION_REMIND_COOLDOWN_MS }],
 } as const;
 
 export const chatMessageCheck = (userId: string): Check[] => [
@@ -76,4 +79,8 @@ export const placeSearchCheck = (userId: string): Check[] => [
 
 export const momentScanCheck = (spaceId: string): Check[] => [
   { bucket: "moment.scan", subject: spaceId, limits: REQUEST_LIMITS.momentScan },
+];
+
+export const questionRemindCheck = (userId: string): Check[] => [
+  { bucket: "question.remind", subject: userId, limits: REQUEST_LIMITS.questionRemind },
 ];

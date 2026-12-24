@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { Locale } from "@/i18n/config";
 import { translator } from "@/i18n/server";
-import { questionForDateKey, utcDateKey } from "@/lib/daily-question";
+import { localDateKey, questionForDateKey, shiftDateKey } from "@/lib/daily-question";
 import { prisma } from "@/lib/prisma";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { generateInviteCode } from "@/server/pairing/invite-code";
@@ -54,6 +54,7 @@ type DemoSeedCopy = {
   flight: { number: string; from: string; to: string; durationHours: number };
   messages: Array<{ from: "visitor" | "partner"; hoursAgo: number; text: string }>;
   partnerDailyAnswer: string;
+  partnerYesterdayAnswer: string;
   countdownTitle: string;
   anniversaryTitle: string;
   calendarTitle: string;
@@ -95,6 +96,8 @@ const DEMO_SEEDS: Record<Locale, DemoSeedCopy> = {
     ],
     partnerDailyAnswer:
       "아침에 창문 열었을 때 햇빛이 딱 예뻐서 제일 먼저 네 생각이 났어. 같이 걸으면 좋겠다 싶었거든.",
+    partnerYesterdayAnswer:
+      "어제 저녁에 같이 걷던 길 노래가 카페에서 나와서 한참 서서 들었어. 네 답도 궁금해!",
     countdownTitle: "인천공항 마중",
     anniversaryTitle: "우리가 처음 만난 날",
     calendarTitle: "주말 영상통화 & 영화 보기",
@@ -135,6 +138,8 @@ const DEMO_SEEDS: Record<Locale, DemoSeedCopy> = {
     ],
     partnerDailyAnswer:
       "When the morning light hit the window earlier, you were the very first person on my mind.",
+    partnerYesterdayAnswer:
+      "Our favorite song came on at a coffee shop yesterday evening and I stood still just to listen. Curious about yours!",
     countdownTitle: "Airport pickup at JFK",
     anniversaryTitle: "The day we first met",
     calendarTitle: "Weekend video call & movie",
@@ -349,8 +354,10 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
   const sessionToken = randomBytes(32).toString("hex");
   const expires = new Date(now.getTime() + DEMO_TTL_MS);
   const dbSessionExpires = new Date(now.getTime() + AUTH_SESSION_MAX_AGE_MS);
-  const todayKey = utcDateKey(now);
+  const todayKey = localDateKey(now, seed.visitorTz);
   const todayQuestion = questionForDateKey(todayKey);
+  const yesterdayKey = shiftDateKey(todayKey, -1);
+  const yesterdayQuestion = questionForDateKey(yesterdayKey);
 
   const meetupDate = new Date(now.getTime() + 14 * DAY_MS);
   const departureDate = new Date(
@@ -488,15 +495,25 @@ export async function createDemoSession(locale: Locale, now = new Date()) {
           createdAt: new Date(now.getTime() - 40 * 60 * 1000),
         },
       }),
-      tx.dailyAnswer.create({
-        data: {
-          spaceId: space.id,
-          userId: partner.id,
-          dateKey: todayKey,
-          questionKey: todayQuestion.key,
-          content: seed.partnerDailyAnswer,
-          createdAt: new Date(now.getTime() - 35 * 60 * 1000),
-        },
+      tx.dailyAnswer.createMany({
+        data: [
+          {
+            spaceId: space.id,
+            userId: partner.id,
+            dateKey: todayKey,
+            questionKey: todayQuestion.key,
+            content: seed.partnerDailyAnswer,
+            createdAt: new Date(now.getTime() - 35 * 60 * 1000),
+          },
+          {
+            spaceId: space.id,
+            userId: partner.id,
+            dateKey: yesterdayKey,
+            questionKey: yesterdayQuestion.key,
+            content: seed.partnerYesterdayAnswer,
+            createdAt: new Date(now.getTime() - 26 * HOUR_MS),
+          },
+        ],
       }),
       tx.calendarEvent.create({
         data: {

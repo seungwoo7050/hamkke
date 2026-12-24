@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { questionForDateKey, utcDateKey } from "@/lib/daily-question";
+import {
+  localDateKey,
+  nextLocalMidnight,
+  questionForDateKey,
+  shiftDateKey,
+} from "@/lib/daily-question";
 import { translator } from "@/i18n/server";
 import { prisma } from "@/lib/prisma";
 import { createCallerFactory } from "../init";
@@ -30,11 +35,22 @@ describe("question 라우터 (통합)", () => {
   let spaceId: string;
 
   beforeEach(async () => {
+    pushMock.mockClear();
     const [a, b] = await Promise.all([
       prisma.user.create({
-        data: { email: `test-question-a-${randomUUID()}@example.com`, name: "민준" },
+        data: {
+          email: `test-question-a-${randomUUID()}@example.com`,
+          name: "민준",
+          timezone: "Asia/Seoul",
+        },
       }),
-      prisma.user.create({ data: { email: `test-question-b-${randomUUID()}@example.com` } }),
+      prisma.user.create({
+        data: {
+          email: `test-question-b-${randomUUID()}@example.com`,
+          name: "서연",
+          timezone: "Asia/Seoul",
+        },
+      }),
     ]);
     userAId = a.id;
     userBId = b.id;
@@ -51,6 +67,9 @@ describe("question 라우터 (통합)", () => {
   });
 
   afterEach(async () => {
+    await prisma.rateLimitHit.deleteMany({
+      where: { subject: { in: [userAId, userBId] } },
+    });
     await prisma.dailyAnswer.deleteMany({ where: { spaceId } });
     await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
     await prisma.space.delete({ where: { id: spaceId } });
@@ -68,12 +87,14 @@ describe("question 라우터 (통합)", () => {
     }
   });
 
-  it("오늘의 질문은 UTC 날짜로 정해진다", async () => {
+  it("오늘의 질문은 사용자의 로컬 IANA 시간대 날짜와 다음 자정 마감 시각을 반환한다", async () => {
+    const now = new Date();
     const today = await (await callerFor(userAId)).question.today();
-    const dateKey = utcDateKey(new Date());
+    const dateKey = localDateKey(now, "Asia/Seoul");
     expect(today.dateKey).toBe(dateKey);
+    expect(today.timeZone).toBe("Asia/Seoul");
+    expect(today.expiresAt).toBe(nextLocalMidnight(now, "Asia/Seoul").toISOString());
     expect(today.question).toMatchObject(questionForDateKey(dateKey));
-    // 문장은 요청자의 언어로 붙는다(caller 기본 = 한국어).
     expect(today.question.text).toMatch(/[가-힣]/);
     expect(today.myAnswer).toBeNull();
   });
@@ -87,7 +108,10 @@ describe("question 라우터 (통합)", () => {
     expect(before.partnerAnswered).toBe(true);
     expect(before.partnerAnswer).toBeNull();
 
-    await callerA.question.answer({ content: "나도" });
+    const res = await callerA.question.answer({ content: "나도" });
+    expect(res.unlocked).toBe(true);
+    expect(res.partnerAnswer).toBe("보고 싶어");
+
     const after = await callerA.question.today();
     expect(after.myAnswer).toBe("나도");
     expect(after.partnerAnswer).toBe("보고 싶어");
@@ -101,27 +125,138 @@ describe("question 라우터 (통합)", () => {
     });
   });
 
-  it("history는 내가 답한 날만 최신순으로, 그날의 상대 답과 함께 돌려준다", async () => {
+  it("history는 두 사람 모두 답한 날만 최신순으로 노출하고 편측 답변은 양쪽 다 숨긴다", async () => {
     await prisma.dailyAnswer.createMany({
       data: [
         { spaceId, userId: userAId, dateKey: "2026-09-01", questionKey: "q001", content: "A1" },
         { spaceId, userId: userBId, dateKey: "2026-09-01", questionKey: "q001", content: "B1" },
+        // A만 답한 날 -> A, B 양쪽 history 모두에서 숨겨져야 한다
         { spaceId, userId: userAId, dateKey: "2026-09-02", questionKey: "q002", content: "A2" },
-        // A가 답하지 않은 날 - A의 history에 나오면 안 된다
+        // B만 답한 날 -> A, B 양쪽 history 모두에서 숨겨져야 한다
         { spaceId, userId: userBId, dateKey: "2026-09-03", questionKey: "q003", content: "B3" },
       ],
     });
 
-    const { items: history } = await (await callerFor(userAId)).question.history();
+    const [historyA, historyB] = await Promise.all([
+      (await callerFor(userAId)).question.history(),
+      (await callerFor(userBId)).question.history(),
+    ]);
 
-    expect(history.map((h) => h.dateKey)).toEqual(["2026-09-02", "2026-09-01"]);
-    expect(history[0].partnerAnswer).toBeNull();
-    expect(history[1]).toMatchObject({ myAnswer: "A1", partnerAnswer: "B1" });
-    expect(history[1].question?.key).toBe("q001");
+    expect(historyA.items.map((h) => h.dateKey)).toEqual(["2026-09-01"]);
+    expect(historyA.items[0]).toMatchObject({ myAnswer: "A1", partnerAnswer: "B1" });
+    expect(historyA.items[0].question?.key).toBe("q001");
+
+    expect(historyB.items.map((h) => h.dateKey)).toEqual(["2026-09-01"]);
+    expect(historyB.items[0]).toMatchObject({ myAnswer: "B1", partnerAnswer: "A1" });
+  });
+
+  it("지나간 편측 답변은 미답변자 사서함(내용 비공개)과 답변자 대기 건수에 분리 표시된다", async () => {
+    const todayKey = localDateKey(new Date(), "Asia/Seoul");
+    const d1 = shiftDateKey(todayKey, -1);
+    const d2 = shiftDateKey(todayKey, -2);
+    const d3 = shiftDateKey(todayKey, -3);
+
+    await prisma.dailyAnswer.createMany({
+      data: [
+        // B만 답함 -> A의 사서함 inbox, B의 waitingCount
+        { spaceId, userId: userBId, dateKey: d1, questionKey: "q005", content: "비밀 답" },
+        // A만 답함 -> B의 사서함 inbox, A의 waitingCount
+        { spaceId, userId: userAId, dateKey: d2, questionKey: "q006", content: "A의 비밀" },
+        // 둘 다 답함 -> 사서함에서 제외
+        { spaceId, userId: userAId, dateKey: d3, questionKey: "q007", content: "A3" },
+        { spaceId, userId: userBId, dateKey: d3, questionKey: "q007", content: "B3" },
+      ],
+    });
+
+    const mailboxA = await (await callerFor(userAId)).question.mailbox();
+    expect(mailboxA.inbox.map((i) => i.dateKey)).toEqual([d1]);
+    expect(JSON.stringify(mailboxA)).not.toContain("비밀 답");
+    expect(mailboxA.waitingCount).toBe(1);
+
+    const mailboxB = await (await callerFor(userBId)).question.mailbox();
+    expect(mailboxB.inbox.map((i) => i.dateKey)).toEqual([d2]);
+    expect(JSON.stringify(mailboxB)).not.toContain("A의 비밀");
+    expect(mailboxB.waitingCount).toBe(1);
+  });
+
+  it("사서함에 있는 지난 질문에 뒤늦게 답하면 즉시 둘의 답이 열리고 양쪽 history로 이동한다", async () => {
+    const todayKey = localDateKey(new Date(), "Asia/Seoul");
+    const yesterday = shiftDateKey(todayKey, -1);
+    const twoDaysAgo = shiftDateKey(todayKey, -2);
+    const tomorrow = shiftDateKey(todayKey, 1);
+
+    await prisma.dailyAnswer.create({
+      data: {
+        spaceId,
+        userId: userBId,
+        dateKey: yesterday,
+        questionKey: "q004",
+        content: "어제 먼저 적어뒀어",
+      },
+    });
+
+    const callerA = await callerFor(userAId);
+    // 사서함에 없는 과거 날짜나 미래 날짜는 거부된다
+    await expect(
+      callerA.question.answer({ dateKey: twoDaysAgo, content: "임의 과거" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      callerA.question.answer({ dateKey: tomorrow, content: "미래" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    // 사서함 질문에 답변 제출 -> 즉시 상대 답 공개 + 해제 푸시 발송
+    const res = await callerA.question.answer({ dateKey: yesterday, content: "늦어서 미안!" });
+    expect(res.unlocked).toBe(true);
+    expect(res.isLate).toBe(true);
+    expect(res.partnerAnswer).toBe("어제 먼저 적어뒀어");
+
+    const [mailboxA, historyA, historyB] = await Promise.all([
+      callerA.question.mailbox(),
+      callerA.question.history(),
+      (await callerFor(userBId)).question.history(),
+    ]);
+    expect(mailboxA.inbox).toHaveLength(0);
+    expect(historyA.items.map((h) => h.dateKey)).toEqual([yesterday]);
+    expect(historyB.items.map((h) => h.dateKey)).toEqual([yesterday]);
+
+    expect(pushMock).toHaveBeenCalledTimes(1);
+    const [, , build] = pushMock.mock.calls[0] as unknown as [
+      string,
+      string,
+      (t: ReturnType<typeof translator>) => { body: string },
+    ];
+    expect(build(translator("ko")).body).toContain("지나간 질문에 답했어요");
+    expect(build(translator("en")).body).toContain("answered a past question");
+  });
+
+  it("답변 요청(remind)은 대기 중인 지난 질문이 있을 때 푸시를 보내고 12시간 쿨다운이 걸린다", async () => {
+    const callerA = await callerFor(userAId);
+    await expect(callerA.question.remind()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    const yesterday = shiftDateKey(localDateKey(new Date(), "Asia/Seoul"), -1);
+    await prisma.dailyAnswer.create({
+      data: {
+        spaceId,
+        userId: userAId,
+        dateKey: yesterday,
+        questionKey: "q002",
+        content: "기다려",
+      },
+    });
+
+    const res = await callerA.question.remind();
+    expect(res.ok).toBe(true);
+    expect(res.waitingCount).toBe(1);
+    expect(pushMock).toHaveBeenCalledTimes(1);
+
+    const mailboxAfter = await callerA.question.mailbox();
+    expect(mailboxAfter.remindAvailableAt).not.toBeNull();
+
+    // 12시간 내 재요청 차단
+    await expect(callerA.question.remind()).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
   });
 
   it("답하면 상대에게 내용 없이 '답했어요' 푸시를 보낸다", async () => {
-    pushMock.mockClear();
     await (await callerFor(userAId)).question.answer({ content: "비밀스러운 답" });
 
     expect(pushMock).toHaveBeenCalledTimes(1);
@@ -132,22 +267,30 @@ describe("question 라우터 (통합)", () => {
     ];
     expect(calledSpaceId).toBe(spaceId);
     expect(excludeUserId).toBe(userAId);
-    // 문구는 받는 사람의 언어로 만든다(PRD §3.8) - 한국어는 조사까지 맞게.
     const ko = build(translator("ko")).body;
     expect(ko).toBe("민준이 오늘의 질문에 답했어요");
     expect(build(translator("en")).body).toBe("민준 answered today's question");
     expect(ko).not.toContain("비밀스러운 답");
   });
 
-  it("history는 dateKey 커서로 이전 날을 이어서 준다", async () => {
+  it("history는 dateKey 커서로 양측 완료된 이전 날을 이어서 준다", async () => {
     await prisma.dailyAnswer.createMany({
-      data: ["01", "02", "03", "04", "05"].map((d) => ({
-        spaceId,
-        userId: userAId,
-        dateKey: `2026-08-${d}`,
-        questionKey: "q001",
-        content: d,
-      })),
+      data: ["01", "02", "03", "04", "05"].flatMap((d) => [
+        {
+          spaceId,
+          userId: userAId,
+          dateKey: `2026-08-${d}`,
+          questionKey: "q001",
+          content: `A${d}`,
+        },
+        {
+          spaceId,
+          userId: userBId,
+          dateKey: `2026-08-${d}`,
+          questionKey: "q001",
+          content: `B${d}`,
+        },
+      ]),
     });
     const caller = await callerFor(userAId);
 

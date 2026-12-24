@@ -7,6 +7,7 @@ import {
   CalendarHeart,
   ChevronRight,
   Gift,
+  Inbox,
   MessageCircleQuestion,
   PlaneLanding,
   PlaneTakeoff,
@@ -21,6 +22,7 @@ import { useNow } from "@/lib/use-now";
 import { useTRPC } from "@/trpc/client";
 import { QuestionSheet, useTodayQuestion } from "./daily-question";
 import { useFlights, type FlightView } from "./flights";
+import { QuestionMailboxSheet, useQuestionMailbox } from "./question-mailbox";
 import { useMyTimeZone, usePartnerName, useSpace } from "./space-context";
 
 // 캡슐이 "새로 도착했다"고 보여줄 기간 - 그 뒤엔 기억 › 지나온에만 남는다.
@@ -29,7 +31,17 @@ const CAPSULE_FRESH_MS = 24 * 60 * 60 * 1000;
 const CARD_CLASS =
   "bg-muted hover:bg-muted/70 duration-fast ease-standard flex w-full items-center gap-3 rounded-lg px-4 py-3.5 text-left transition-colors";
 
-function CardBody({ icon, title, sub }: { icon: React.ReactNode; title: string; sub: string }) {
+function CardBody({
+  icon,
+  title,
+  badge,
+  sub,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  badge?: string;
+  sub: string;
+}) {
   return (
     <>
       {/* 아이콘(24px)과 스팟 그림(40px)이 섞여도 제목이 같은 선에서 시작하게 40px 상자에 둔다. */}
@@ -37,7 +49,12 @@ function CardBody({ icon, title, sub }: { icon: React.ReactNode; title: string; 
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="text-foreground block truncate text-base font-semibold">{title}</span>
+        <span className="flex items-baseline gap-2">
+          <span className="text-foreground truncate text-base font-semibold">{title}</span>
+          {badge && (
+            <span className="text-muted-foreground shrink-0 text-xs font-normal">{badge}</span>
+          )}
+        </span>
         <span className="text-muted-foreground block truncate text-sm">{sub}</span>
       </span>
       <ChevronRight className="text-muted-foreground size-5 shrink-0" />
@@ -68,6 +85,7 @@ export function ContextCards() {
   const trpc = useTRPC();
   const { currentUserId } = useSpace();
   const t = useTranslations("cards");
+  const tq = useTranslations("question");
   const fmt = useFormat();
   const myTz = useMyTimeZone();
   const now = useNow();
@@ -78,8 +96,10 @@ export function ContextCards() {
   const countdowns = useQuery(trpc.countdown.list.queryOptions());
   const capsules = useQuery(trpc.capsule.list.queryOptions());
   const question = useTodayQuestion();
+  const mailbox = useQuestionMailbox();
   const flights = useFlights();
   const [questionOpen, setQuestionOpen] = useState(false);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
 
   const picked = flights.data ? pickFlight(flights.data, now) : null;
   const flightCard = picked
@@ -121,6 +141,7 @@ export function ContextCards() {
         question.data && !question.data.myAnswer
           ? { partnerAnswered: question.data.partnerAnswered }
           : null,
+      mailboxQuestions: mailbox.data?.inbox.length ?? 0,
       nextCountdown,
       // 두 목록을 다 불러온 뒤에만 판단한다(불러오는 중에 "비어 있음"으로 오판하지 않게).
       setup:
@@ -138,6 +159,7 @@ export function ContextCards() {
     capsules.data,
     countdowns.data,
     question.data,
+    mailbox.data,
     flights.data,
     currentUserId,
     now,
@@ -152,8 +174,22 @@ export function ContextCards() {
       c.deliveredAt &&
       now.getTime() - new Date(c.deliveredAt).getTime() < CAPSULE_FRESH_MS,
   );
-  const sheet = <QuestionSheet open={questionOpen} onOpenChange={setQuestionOpen} />;
-  if (cards.length === 0) return sheet;
+  const sheets = (
+    <>
+      <QuestionSheet open={questionOpen} onOpenChange={setQuestionOpen} />
+      <QuestionMailboxSheet open={mailboxOpen} onOpenChange={setMailboxOpen} />
+    </>
+  );
+  if (cards.length === 0) return sheets;
+
+  const questionRemainingText = question.data
+    ? fmt.remaining(Math.max(0, Date.parse(question.data.expiresAt) - now.getTime()))
+    : null;
+  const questionBadge = question.data
+    ? questionRemainingText
+      ? tq("countdownShort", { time: questionRemainingText })
+      : tq("closingSoon")
+    : undefined;
 
   function render(card: ContextCard) {
     switch (card.kind) {
@@ -225,11 +261,27 @@ export function ContextCards() {
             <CardBody
               icon={<MessageCircleQuestion className="size-6" />}
               title={t("questionTitle")}
+              badge={questionBadge}
               sub={
                 card.partnerAnswered
                   ? t("questionPartnerAnswered", names)
                   : (question.data?.question.text ?? "")
               }
+            />
+          </button>
+        );
+      case "question-mailbox":
+        return (
+          <button
+            key="question-mailbox"
+            type="button"
+            className={CARD_CLASS}
+            onClick={() => setMailboxOpen(true)}
+          >
+            <CardBody
+              icon={<Inbox className="size-6" />}
+              title={t("questionMailboxTitle")}
+              sub={t("questionMailboxSub", { ...names, count: card.count })}
             />
           </button>
         );
@@ -239,7 +291,7 @@ export function ContextCards() {
   return (
     <>
       <section className="mt-8 flex flex-col gap-3 px-4">{cards.map(render)}</section>
-      {sheet}
+      {sheets}
     </>
   );
 }

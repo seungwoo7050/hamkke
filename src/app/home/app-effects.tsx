@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+import { useFormat } from "@/i18n/use-format";
 import { onAnyForegroundMessage, registerAnyPushOnOpen } from "@/lib/push-client";
 import { matchAcceptLanguage } from "@/i18n/config";
 import { useTRPC } from "@/trpc/client";
 import { useSpaceBroadcast } from "./realtime-context";
-import { useSpace } from "./space-context";
+import { usePartnerName, useSpace } from "./space-context";
 import { TOUCH_RECEIVED_EVENT } from "./touch-received";
 
 // 화면을 그리지 않고, 탭과 무관하게 앱이 열려 있는 동안 계속 살아 있어야 하는
@@ -16,9 +18,20 @@ import { TOUCH_RECEIVED_EVENT } from "./touch-received";
 // 문제가 생긴다.
 export function AppEffects({ currentUserId }: { currentUserId: string }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { summary } = useSpace();
+  const partnerName = usePartnerName();
+  const fmt = useFormat();
+  const tq = useTranslations("question");
   const registerPushTokenMutation = useMutation(trpc.push.registerToken.mutationOptions());
-  const setTimezoneMutation = useMutation(trpc.profile.setTimezone.mutationOptions());
+  const setTimezoneMutation = useMutation(
+    trpc.profile.setTimezone.mutationOptions({
+      onSuccess: () => {
+        // 최초 로그인 직후나 여행으로 시간대가 바뀌면 로컬 자정 기준 질문·사서함을 바로 갱신한다.
+        void queryClient.invalidateQueries(trpc.question.pathFilter());
+      },
+    }),
+  );
   const setDeviceLocaleMutation = useMutation(trpc.profile.setDeviceLocale.mutationOptions());
 
   useEffect(() => {
@@ -59,6 +72,20 @@ export function AppEffects({ currentUserId }: { currentUserId: string }) {
   useSpaceBroadcast<{ senderId: string }>("touch", ({ senderId }) => {
     if (senderId !== currentUserId) window.dispatchEvent(new CustomEvent(TOUCH_RECEIVED_EVENT));
   });
+
+  useSpaceBroadcast<{ senderId: string; waitingCount: number }>(
+    "question-reminded",
+    ({ senderId, waitingCount }) => {
+      if (senderId === currentUserId) return;
+      toast(
+        tq("mailboxRemindToast", {
+          ...fmt.particles(partnerName),
+          count: waitingCount,
+        }),
+      );
+      void queryClient.invalidateQueries(trpc.question.mailbox.pathFilter());
+    },
+  );
 
   return null;
 }

@@ -408,22 +408,26 @@ model Subscription {
 
 // 하루 한 질문 답변(PRD §3.2). 질문 본문은 DB가 아니라 앱 내장 목록
 // (src/lib/daily-question.ts)이라 questionKey로만 참조한다 - 콘텐츠 운영
-// 없이 목록 순서대로 순환한다. 두 사람이 서로 다른 시간대에 있어 "오늘"을
-// 로컬 기준으로 맞출 수 없으므로 dateKey는 UTC 날짜(YYYY-MM-DD)다.
+// 없이 목록 순서대로 순환한다. dateKey는 각 사용자의 IANA 로컬 시간대 기준
+// 날짜(YYYY-MM-DD, 미설정 시 UTC)이며, 시차 때문에 어긋난 편측 답변은 미답변
+// 상대의 질문 사서함에서 뒤늦게 답해 둘의 답을 함께 열 수 있다.
 model DailyAnswer {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   spaceId     String
   userId      String
   questionKey String
   dateKey     String
   content     String
-  createdAt   DateTime @default(now())
+  /// 선택적 크론 리마인더가 미답변 상대에게 사서함 도착 푸시를 발송한 시각(중복 방지).
+  remindedAt  DateTime?
+  createdAt   DateTime  @default(now())
 
   space Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   user  User  @relation(fields: [userId], references: [id])
 
   @@unique([spaceId, userId, dateKey])
   @@index([spaceId, dateKey])
+  @@index([remindedAt, createdAt])
 }
 
 enum FlightStatus {
