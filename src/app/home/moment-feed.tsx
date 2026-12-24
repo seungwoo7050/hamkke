@@ -662,8 +662,17 @@ export function MomentFeed() {
         mapQuery.isPending ? (
           <EditorialSkeleton />
         ) : (mapQuery.data?.length ?? 0) === 0 ? (
-          <div className="bg-muted/60 flex flex-col items-start gap-2 rounded-2xl p-4">
-            <p className="text-muted-foreground text-sm">{t("mapEmpty")}</p>
+          <div className="bg-muted/60 flex flex-col items-center gap-3 rounded-2xl px-4 py-8 text-center">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/illustrations/map-empty-spot.webp"
+              alt=""
+              className="h-auto w-36 object-contain"
+            />
+            <div className="space-y-1">
+              <p className="text-foreground text-sm font-semibold">{t("rewindEmptyTitle")}</p>
+              <p className="text-muted-foreground text-xs">{t("mapEmpty")}</p>
+            </div>
             {missingMetaCount > 0 && (
               <Button
                 type="button"

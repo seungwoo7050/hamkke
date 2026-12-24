@@ -34,6 +34,15 @@ import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
 import { buildCurvedRouteSegments } from "@/lib/map-route";
 import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
+import { segmentTravelTrips } from "@/lib/travel-rewind";
+import {
+  playShutterSound,
+  playStampSound,
+  RewindImperativeLayer,
+  RewindOverlay,
+  type RewindPhase,
+  type RewindSpeed,
+} from "./moment-map-rewind";
 
 export type MapMoment = {
   id: string;
@@ -364,8 +373,21 @@ export function MomentMap({
     items: ValidMapMoment[];
     index: number;
   } | null>(null);
+  const [rewindPhase, setRewindPhase] = useState<RewindPhase>("idle");
+  const [rewindTripIndex, setRewindTripIndex] = useState(0);
+  const [rewindStopIndex, setRewindStopIndex] = useState(0);
+  const [rewindPlaying, setRewindPlaying] = useState(false);
+  const [rewindSpeed, setRewindSpeed] = useState<RewindSpeed>(1);
+  const [rewindSound, setRewindSound] = useState(false);
+  const [flashNonce, setFlashNonce] = useState(0);
+  const [stampInfo, setStampInfo] = useState<{
+    key: string;
+    placeName: string;
+    dateMs: number;
+  } | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const previewTouchStartX = useRef<number | null>(null);
+  const lastStampCityRef = useRef<string | null>(null);
 
   const validPoints = useMemo(
     () => points.filter((p): p is ValidMapMoment => p.lat !== null && p.lng !== null),
@@ -393,6 +415,78 @@ export function MomentMap({
   }, [validPoints, monthFilter]);
 
   const pointById = useMemo(() => new Map(filteredPoints.map((p) => [p.id, p])), [filteredPoints]);
+
+  const trips = useMemo(() => segmentTravelTrips(filteredPoints), [filteredPoints]);
+  const safeTripIndex = trips.length > 0 ? Math.min(rewindTripIndex, trips.length - 1) : 0;
+  const activeTrip = trips[safeTripIndex] ?? null;
+
+  const triggerArrivalEffects = useCallback(
+    (tripIdx: number, stopIdx: number, forceStamp = false) => {
+      const trip = trips[tripIdx];
+      const stop = trip?.stops[stopIdx];
+      if (!stop) return;
+      setFlashNonce((n) => n + 1);
+      if (rewindSound) playShutterSound();
+
+      const city = stop.placeName?.trim() || trip.title?.trim() || null;
+      if (city && (forceStamp || city !== lastStampCityRef.current)) {
+        lastStampCityRef.current = city;
+        setStampInfo({
+          key: `stamp-${tripIdx}-${stopIdx}-${Date.now()}`,
+          placeName: city,
+          dateMs: stop.startAt,
+        });
+        if (rewindSound) playStampSound();
+      }
+    },
+    [trips, rewindSound],
+  );
+
+  const handleStartRewind = useCallback(() => {
+    if (!activeTrip || activeTrip.stops.length === 0) return;
+    lastStampCityRef.current = null;
+    setRewindStopIndex(0);
+    setRewindPhase("dwelling");
+    setRewindPlaying(true);
+    triggerArrivalEffects(safeTripIndex, 0, true);
+  }, [activeTrip, safeTripIndex, triggerArrivalEffects]);
+
+  const handleArriveStop = useCallback(
+    (nextStopIdx: number) => {
+      setRewindStopIndex(nextStopIdx);
+      setRewindPhase("dwelling");
+      triggerArrivalEffects(safeTripIndex, nextStopIdx, false);
+    },
+    [safeTripIndex, triggerArrivalEffects],
+  );
+
+  const handleAdvanceLeg = useCallback((fromStopIdx: number) => {
+    setRewindStopIndex(fromStopIdx);
+    setRewindPhase("traveling");
+  }, []);
+
+  const handleFinishTrip = useCallback(() => {
+    setRewindPlaying(false);
+    setRewindPhase("recap");
+  }, []);
+
+  const handleScrubStop = useCallback(
+    (idx: number) => {
+      setRewindStopIndex(idx);
+      setRewindPhase("dwelling");
+      setRewindPlaying(false);
+      triggerArrivalEffects(safeTripIndex, idx, false);
+    },
+    [safeTripIndex, triggerArrivalEffects],
+  );
+
+  const handleCloseRewind = useCallback(() => {
+    setRewindPlaying(false);
+    setRewindPhase("idle");
+    setRewindStopIndex(0);
+    setStampInfo(null);
+    lastStampCityRef.current = null;
+  }, []);
 
   const distinctPlaceCount = useMemo(() => {
     const set = new Set<string>();
@@ -597,6 +691,20 @@ export function MomentMap({
           onSelectCluster={handleSelectCluster}
           onSelectSingle={handleSelectSingle}
         />
+
+        {activeTrip && rewindPhase !== "idle" && (
+          <RewindImperativeLayer
+            trip={activeTrip}
+            phase={rewindPhase}
+            stopIndex={rewindStopIndex}
+            isPlaying={rewindPlaying}
+            speed={rewindSpeed}
+            onArriveStop={handleArriveStop}
+            onAdvanceLeg={handleAdvanceLeg}
+            onFinishTrip={handleFinishTrip}
+            onUserInterrupt={() => setRewindPlaying(false)}
+          />
+        )}
       </MapContainer>
 
       {/* 상단 플로팅 필 + 필터 컨트롤 */}
@@ -690,7 +798,7 @@ export function MomentMap({
       </div>
 
       {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 */}
-      {activeItem && activeCarousel && (
+      {rewindPhase === "idle" && activeItem && activeCarousel && (
         <div
           className={cn(
             "bg-background/92 border-border/80 shadow-elevated absolute inset-x-3 bottom-3 z-[400] rounded-2xl border p-2.5 backdrop-blur-md",
@@ -853,6 +961,33 @@ export function MomentMap({
             </div>
           )}
         </div>
+      )}
+
+      {trips.length > 0 && filteredPoints.length >= 2 && (
+        <RewindOverlay
+          trips={trips}
+          tripIndex={safeTripIndex}
+          onSelectTrip={(idx) => {
+            setRewindTripIndex(idx);
+            setRewindStopIndex(0);
+          }}
+          phase={rewindPhase}
+          stopIndex={rewindStopIndex}
+          isPlaying={rewindPlaying}
+          speed={rewindSpeed}
+          soundEnabled={rewindSound}
+          flashNonce={flashNonce}
+          stampInfo={stampInfo}
+          hasStaticPreview={Boolean(activeItem && activeCarousel)}
+          onStart={handleStartRewind}
+          onTogglePlay={() => setRewindPlaying((p) => !p)}
+          onScrubStop={handleScrubStop}
+          onToggleSpeed={() => setRewindSpeed((s) => (s === 1 ? 2 : 1))}
+          onToggleSound={() => setRewindSound((s) => !s)}
+          onReplay={handleStartRewind}
+          onClose={handleCloseRewind}
+          onOpenStopMoment={(stop) => onOpenMoment(stop.coverMoment.id, stop.moments)}
+        />
       )}
     </div>
   );

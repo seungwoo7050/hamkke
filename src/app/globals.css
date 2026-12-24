@@ -422,3 +422,66 @@ html:lang(en) {
 .chat-scrollbar::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--muted-foreground) 52%, transparent);
 }
+
+/* 여행 리와인드(src/app/home/moment-map-rewind.tsx) - 셔터 플래시(120ms),
+   도착 리플 펄스, 여권 스탬프 덤프. prefers-reduced-motion: reduce 시 모두 비활성화. */
+@keyframes rewind-shutter-flash {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.18;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes rewind-arrival-ripple {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+@keyframes rewind-stamp-thump {
+  0% {
+    opacity: 0;
+    transform: scale(1.22) rotate(-10deg);
+  }
+  15% {
+    opacity: 0.95;
+    transform: scale(0.96) rotate(-5deg);
+  }
+  25% {
+    opacity: 0.92;
+    transform: scale(1) rotate(-6deg);
+  }
+  80% {
+    opacity: 0.88;
+    transform: scale(1) rotate(-6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.98) rotate(-6deg);
+  }
+}
+.rewind-shutter-flash {
+  animation: rewind-shutter-flash 120ms var(--ease-standard) both;
+}
+.rewind-arrival-ripple {
+  animation: rewind-arrival-ripple 900ms var(--ease-standard) both;
+}
+.rewind-stamp-thump {
+  animation: rewind-stamp-thump 1200ms var(--ease-standard) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rewind-shutter-flash,
+  .rewind-arrival-ripple,
+  .rewind-stamp-thump {
+    animation: none;
+    opacity: 0;
+  }
+}

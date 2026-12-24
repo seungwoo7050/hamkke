@@ -1,0 +1,873 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import L, { latLngBounds } from "leaflet";
+import { Film, Pause, Play, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useTranslations } from "next-intl";
+import { useMap } from "react-leaflet";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { MagneticScrubber } from "@/components/ui/magnetic-scrubber";
+import { RollingNumber } from "@/components/ui/rolling-number";
+import { useFormat } from "@/i18n/use-format";
+import { dateOnly } from "@/lib/datetime";
+import { SPRING_GENTLE, SPRING_SNAPPY, useReducedMotionSafe } from "@/lib/motion";
+import {
+  interpolatePathAt,
+  type SkyMood,
+  type TransportMode,
+  type TravelTrip,
+  type TripStop,
+} from "@/lib/travel-rewind";
+
+export type RewindPhase = "idle" | "traveling" | "dwelling" | "recap";
+export type RewindSpeed = 1 | 2;
+
+const PLANE_SVG_PATH =
+  "M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z";
+
+const TRANSIT_SVG_PATH =
+  "M12 2c-4 0-8 .5-8 4v9.5C4 17.4 5.6 19 7.5 19L6 20.5v.5h12v-.5L16.5 19c1.9 0 3.5-1.6 3.5-3.5V6c0-3.5-4-4-8-4zM7.5 16c-.8 0-1.5-.7-1.5-1.5S6.7 13 7.5 13s1.5.7 1.5 1.5S8.3 16 7.5 16zm9 0c-.8 0-1.5-.7-1.5-1.5s.7-1.5 1.5-1.5 1.5.7 1.5 1.5-.7 1.5-1.5 1.5zM18 11H6V6h12v5z";
+
+const WALK_SVG_PATH =
+  "M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9 7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7z";
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  try {
+    if (typeof window === "undefined") return null;
+    if (!sharedAudioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return null;
+      sharedAudioCtx = new Ctx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      void sharedAudioCtx.resume();
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function playShutterSound() {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 0.045);
+    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  } catch {
+    // Web Audio 미지원 환경에서는 조용히 무시한다.
+  }
+}
+
+export function playStampSound() {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.09);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  } catch {
+    // Web Audio 미지원 환경에서는 조용히 무시한다.
+  }
+}
+
+function createTransportIcon(mode: TransportMode, bearingDeg: number): L.DivIcon {
+  const path =
+    mode === "flight" ? PLANE_SVG_PATH : mode === "transit" ? TRANSIT_SVG_PATH : WALK_SVG_PATH;
+  const rotation = mode === "flight" ? bearingDeg - 45 : 0;
+  return L.divIcon({
+    className: "",
+    html: `<div data-rewind-vehicle="1" style="width:32px;height:32px;border-radius:9999px;background:var(--background);border:2px solid var(--color-ember);box-shadow:0 4px 14px rgba(24,24,27,0.28);display:flex;align-items:center;justify-content:center;"><svg data-rewind-svg="1" width="18" height="18" viewBox="0 0 24 24" fill="var(--color-ember)" style="transform:rotate(${rotation}deg);"><path d="${path}"/></svg></div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
+}
+
+function createArrivalRippleIcon(): L.DivIcon {
+  return L.divIcon({
+    className: "",
+    html: `<div class="rewind-arrival-ripple" style="width:28px;height:28px;border-radius:9999px;border:2.5px solid var(--color-glow);background:color-mix(in srgb, var(--color-glow) 35%, transparent);"></div>`,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+  });
+}
+
+export function RewindImperativeLayer({
+  trip,
+  phase,
+  stopIndex,
+  isPlaying,
+  speed,
+  onArriveStop,
+  onAdvanceLeg,
+  onFinishTrip,
+  onUserInterrupt,
+}: {
+  trip: TravelTrip;
+  phase: RewindPhase;
+  stopIndex: number;
+  isPlaying: boolean;
+  speed: RewindSpeed;
+  onArriveStop: (stopIdx: number) => void;
+  onAdvanceLeg: (nextStopIdx: number) => void;
+  onFinishTrip: () => void;
+  onUserInterrupt: () => void;
+}) {
+  const map = useMap();
+  const reduced = useReducedMotionSafe();
+
+  const completedLayerRef = useRef<L.LayerGroup | null>(null);
+  const activePolylineRef = useRef<L.Polyline | null>(null);
+  const vehicleMarkerRef = useRef<L.Marker | null>(null);
+  const rippleMarkerRef = useRef<L.Marker | null>(null);
+  const programmaticMoveRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+
+  const callbacksRef = useRef({
+    onArriveStop,
+    onAdvanceLeg,
+    onFinishTrip,
+    onUserInterrupt,
+  });
+  useEffect(() => {
+    callbacksRef.current = {
+      onArriveStop,
+      onAdvanceLeg,
+      onFinishTrip,
+      onUserInterrupt,
+    };
+  }, [onArriveStop, onAdvanceLeg, onFinishTrip, onUserInterrupt]);
+
+  // 썸네일 프리로드
+  useEffect(() => {
+    if (phase === "idle" || typeof window === "undefined") return;
+    for (const stop of trip.stops) {
+      const src =
+        stop.coverMoment.thumbUrl ??
+        (stop.coverMoment.mediaKind === "image" ? stop.coverMoment.mediaUrl : null);
+      if (src) {
+        const img = new window.Image();
+        img.src = src;
+      }
+    }
+  }, [phase, trip]);
+
+  // Leaflet 명령형 레이어 생성/정리
+  useEffect(() => {
+    const completed = L.layerGroup().addTo(map);
+    const activeLine = L.polyline([], {
+      color: "#f2653a",
+      weight: 3.5,
+      opacity: 0.95,
+      lineCap: "round",
+    }).addTo(map);
+
+    completedLayerRef.current = completed;
+    activePolylineRef.current = activeLine;
+
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      completed.remove();
+      activeLine.remove();
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+      rippleMarkerRef.current?.remove();
+      rippleMarkerRef.current = null;
+    };
+  }, [map]);
+
+  // 사용자 직접 제스처(드래그/줌) 감지 시 즉시 일시정지
+  useEffect(() => {
+    if (phase === "idle" || phase === "recap") return;
+    const handleGesture = () => {
+      if (programmaticMoveRef.current) return;
+      callbacksRef.current.onUserInterrupt();
+    };
+    map.on("dragstart", handleGesture);
+    map.on("zoomstart", handleGesture);
+    return () => {
+      map.off("dragstart", handleGesture);
+      map.off("zoomstart", handleGesture);
+    };
+  }, [map, phase]);
+
+  // 완료된 구간 그리기 + 도착 스팟 리플·카메라 이동
+  useEffect(() => {
+    const completed = completedLayerRef.current;
+    if (!completed) return;
+    completed.clearLayers();
+
+    if (phase === "idle") {
+      activePolylineRef.current?.setLatLngs([]);
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+      rippleMarkerRef.current?.remove();
+      rippleMarkerRef.current = null;
+      return;
+    }
+
+    const completedLegCount =
+      phase === "recap" ? trip.legs.length : Math.min(stopIndex, trip.legs.length);
+    for (let i = 0; i < completedLegCount; i++) {
+      const leg = trip.legs[i];
+      if (!leg) continue;
+      L.polyline(leg.path, {
+        color: "#f2653a",
+        weight: 2.5,
+        opacity: 0.45,
+        lineCap: "round",
+      }).addTo(completed);
+    }
+
+    if (phase === "recap") {
+      activePolylineRef.current?.setLatLngs([]);
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+      rippleMarkerRef.current?.remove();
+      rippleMarkerRef.current = null;
+
+      if (trip.stops.length > 0) {
+        programmaticMoveRef.current = true;
+        const b = latLngBounds(trip.stops.map((s) => [s.lat, s.lng] as [number, number])).pad(0.22);
+        map.fitBounds(b, { animate: !reduced, maxZoom: 15 });
+        const timer = setTimeout(() => {
+          programmaticMoveRef.current = false;
+        }, 550);
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
+
+    const stop = trip.stops[stopIndex];
+    if (phase === "dwelling" && stop) {
+      activePolylineRef.current?.setLatLngs([]);
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+
+      rippleMarkerRef.current?.remove();
+      if (!reduced) {
+        rippleMarkerRef.current = L.marker([stop.lat, stop.lng], {
+          icon: createArrivalRippleIcon(),
+          interactive: false,
+        }).addTo(map);
+      }
+
+      programmaticMoveRef.current = true;
+      map.flyTo([stop.lat, stop.lng], Math.max(map.getZoom(), 13), {
+        duration: reduced ? 0 : 0.55,
+        animate: !reduced,
+      });
+      const timer = setTimeout(() => {
+        programmaticMoveRef.current = false;
+      }, 650);
+      return () => clearTimeout(timer);
+    }
+  }, [map, phase, stopIndex, trip, reduced]);
+
+  // Traveling 단계: requestAnimationFrame으로 마커·폴리라인 직접 구동 (setState 없음)
+  useEffect(() => {
+    if (phase !== "traveling") return;
+    const leg = trip.legs[stopIndex];
+    const targetIdx = stopIndex + 1;
+
+    if (!leg || leg.path.length < 2) {
+      callbacksRef.current.onArriveStop(targetIdx);
+      return;
+    }
+
+    if (reduced) {
+      activePolylineRef.current?.setLatLngs(leg.path);
+      callbacksRef.current.onArriveStop(targetIdx);
+      return;
+    }
+
+    const first = leg.path[0]!;
+    const icon = createTransportIcon(leg.mode, leg.bearingDeg);
+    if (vehicleMarkerRef.current) {
+      vehicleMarkerRef.current.setLatLng(first);
+      vehicleMarkerRef.current.setIcon(icon);
+    } else {
+      vehicleMarkerRef.current = L.marker(first, { icon, interactive: false }).addTo(map);
+    }
+
+    const legBounds = latLngBounds(leg.path).pad(0.24);
+    programmaticMoveRef.current = true;
+    map.fitBounds(legBounds, { animate: true, maxZoom: 14 });
+    const moveClearTimer = setTimeout(() => {
+      programmaticMoveRef.current = false;
+    }, 500);
+
+    const baseDurationMs = leg.mode === "flight" ? 2100 : leg.mode === "transit" ? 1750 : 1400;
+    const durationMs = baseDurationMs / speed;
+    let startTime: number | null = null;
+    let cancelled = false;
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      if (startTime === null) startTime = now;
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+
+      const { latLng, partialPath, bearingDeg } = interpolatePathAt(leg.path, progress);
+      activePolylineRef.current?.setLatLngs(partialPath);
+      const marker = vehicleMarkerRef.current;
+      if (marker) {
+        marker.setLatLng(latLng);
+        if (leg.mode === "flight") {
+          const el = marker.getElement();
+          const svg = el?.querySelector("[data-rewind-svg='1']") as HTMLElement | null;
+          if (svg) svg.style.transform = `rotate(${bearingDeg - 45}deg)`;
+        }
+      }
+
+      if (progress >= 1) {
+        callbacksRef.current.onArriveStop(targetIdx);
+        return;
+      }
+      if (isPlaying) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    if (isPlaying) {
+      rafRef.current = requestAnimationFrame(tick);
+    } else {
+      const mid = interpolatePathAt(leg.path, 0.5);
+      activePolylineRef.current?.setLatLngs(mid.partialPath);
+      vehicleMarkerRef.current?.setLatLng(mid.latLng);
+    }
+
+    return () => {
+      cancelled = true;
+      clearTimeout(moveClearTimer);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [phase, stopIndex, trip, isPlaying, speed, map, reduced]);
+
+  // Dwelling 단계: 머문 뒤 다음 구간 또는 리캡으로 진행
+  useEffect(() => {
+    if (phase !== "dwelling" || !isPlaying) return;
+    const dwellMs = (reduced ? 1200 : 2600) / speed;
+    const timer = setTimeout(() => {
+      if (stopIndex < trip.stops.length - 1) {
+        callbacksRef.current.onAdvanceLeg(stopIndex);
+      } else {
+        callbacksRef.current.onFinishTrip();
+      }
+    }, dwellMs);
+    return () => clearTimeout(timer);
+  }, [phase, isPlaying, speed, stopIndex, trip.stops.length, reduced]);
+
+  return null;
+}
+
+function skyVignetteBackground(mood: SkyMood): string {
+  if (mood === "day") {
+    return "radial-gradient(circle at 50% 10%, transparent 45%, color-mix(in srgb, var(--color-sky-day) 48%, transparent) 100%)";
+  }
+  if (mood === "dusk") {
+    return "radial-gradient(circle at 50% 15%, transparent 40%, color-mix(in srgb, var(--color-sky-dusk) 56%, transparent) 100%)";
+  }
+  return "radial-gradient(circle at 50% 18%, transparent 35%, color-mix(in srgb, var(--color-sky-night) 52%, transparent) 100%)";
+}
+
+function formatStampMonthYear(epochMs: number): string {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    year: "numeric",
+  })
+    .format(new Date(epochMs))
+    .toUpperCase();
+}
+
+function StopPolaroidCard({
+  stop,
+  stopIdx,
+  onOpenMoment,
+}: {
+  stop: TripStop;
+  stopIdx: number;
+  onOpenMoment: (stop: TripStop) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const reduced = useReducedMotionSafe();
+  const moment = stop.coverMoment;
+  const thumbSrc = moment.thumbUrl ?? (moment.mediaKind === "image" ? moment.mediaUrl : null);
+  const tiltDeg = reduced ? 0 : stopIdx % 2 === 0 ? -1.4 : 1.4;
+
+  return (
+    <motion.div
+      key={stop.id}
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.95 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+      transition={SPRING_SNAPPY}
+      style={{ transform: `rotate(${tiltDeg}deg)` }}
+      className="bg-background/95 border-border/80 shadow-elevated relative mx-auto mb-2.5 w-52 rounded-xl border p-2 backdrop-blur-md"
+    >
+      {/* 상단 반투명 마스킹 테이프 SVG */}
+      <svg
+        aria-hidden
+        viewBox="0 0 64 16"
+        className="pointer-events-none absolute -top-2.5 left-1/2 h-4 w-14 -translate-x-1/2 opacity-80"
+      >
+        <path
+          d="M3 2 L61 1 L59 14 L1 15 Z"
+          fill="color-mix(in srgb, var(--color-glow) 45%, var(--background))"
+          stroke="color-mix(in srgb, var(--border) 60%, transparent)"
+          strokeWidth="0.8"
+        />
+      </svg>
+
+      <button
+        type="button"
+        onClick={() => onOpenMoment(stop)}
+        aria-label={moment.caption ?? t("viewOriginal")}
+        className="bg-muted relative block aspect-[4/3] w-full overflow-hidden rounded-lg ring-1 ring-black/8 active:scale-[0.98] dark:ring-white/10"
+      >
+        {thumbSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={thumbSrc}
+            alt={moment.caption ?? t("altDefault")}
+            decoding="async"
+            className="size-full object-cover"
+          />
+        ) : (
+          <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+            <Film className="size-5 opacity-80" />
+          </span>
+        )}
+        {stop.moments.length > 1 && (
+          <span className="absolute right-1.5 bottom-1.5 rounded-full bg-zinc-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-50 tabular-nums">
+            +{stop.moments.length - 1}
+          </span>
+        )}
+      </button>
+
+      <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
+        <div className="min-w-0 flex-1">
+          <p className="text-foreground truncate text-xs font-semibold">
+            {stop.placeName ?? fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
+          </p>
+          <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
+            {moment.caption?.trim() || fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
+          </p>
+        </div>
+        {stop.isTogether && (
+          <span
+            title={t("rewindTogether")}
+            className="bg-glow/35 text-foreground inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+          >
+            <span className="bg-ember inline-block size-1.5 rounded-full" />
+            <span className="bg-dusk-ink inline-block size-1.5 rounded-full" />
+          </span>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+export function RewindOverlay({
+  trips,
+  tripIndex,
+  onSelectTrip,
+  phase,
+  stopIndex,
+  isPlaying,
+  speed,
+  soundEnabled,
+  flashNonce,
+  stampInfo,
+  hasStaticPreview,
+  onStart,
+  onTogglePlay,
+  onScrubStop,
+  onToggleSpeed,
+  onToggleSound,
+  onReplay,
+  onClose,
+  onOpenStopMoment,
+}: {
+  trips: TravelTrip[];
+  tripIndex: number;
+  onSelectTrip: (idx: number) => void;
+  phase: RewindPhase;
+  stopIndex: number;
+  isPlaying: boolean;
+  speed: RewindSpeed;
+  soundEnabled: boolean;
+  flashNonce: number;
+  stampInfo: { key: string; placeName: string; dateMs: number } | null;
+  hasStaticPreview: boolean;
+  onStart: () => void;
+  onTogglePlay: () => void;
+  onScrubStop: (idx: number) => void;
+  onToggleSpeed: () => void;
+  onToggleSound: () => void;
+  onReplay: () => void;
+  onClose: () => void;
+  onOpenStopMoment: (stop: TripStop) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const reduced = useReducedMotionSafe();
+
+  const trip = trips[tripIndex] ?? trips[0];
+  const cumulativeKm = useMemo(() => {
+    if (!trip) return 0;
+    let sum = 0;
+    for (let i = 0; i < Math.min(stopIndex, trip.legs.length); i++) {
+      sum += trip.legs[i]?.distanceKm ?? 0;
+    }
+    return Math.round(sum);
+  }, [stopIndex, trip]);
+
+  if (!trip) return null;
+
+  const activeStop = trip.stops[stopIndex] ?? trip.stops[0];
+
+  const showPolaroid = phase === "dwelling" && activeStop;
+
+  return (
+    <>
+      {/* 하늘 시간대 비네트 */}
+      {phase !== "idle" && activeStop && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[390] transition-opacity duration-500"
+          style={{ background: skyVignetteBackground(activeStop.skyMood) }}
+        />
+      )}
+
+      {/* 셔터 플래시 */}
+      {phase !== "idle" && !reduced && flashNonce > 0 && (
+        <div
+          key={`flash-${flashNonce}`}
+          aria-hidden
+          className="rewind-shutter-flash bg-background pointer-events-none absolute inset-0 z-[395]"
+        />
+      )}
+
+      {/* 동적 SVG 여권 스탬프 */}
+      {phase !== "idle" && !reduced && stampInfo && (
+        <div
+          key={stampInfo.key}
+          aria-hidden
+          className="rewind-stamp-thump pointer-events-none absolute top-14 right-4 z-[405]"
+        >
+          <svg
+            viewBox="0 0 132 76"
+            className="h-16 w-28 drop-shadow-sm"
+            style={{ color: "var(--color-ember)" }}
+          >
+            <rect
+              x="3"
+              y="3"
+              width="126"
+              height="70"
+              rx="10"
+              fill="color-mix(in srgb, var(--background) 82%, transparent)"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeDasharray="6 3"
+            />
+            <rect
+              x="8"
+              y="8"
+              width="116"
+              height="60"
+              rx="7"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1"
+              opacity="0.65"
+            />
+            <text
+              x="66"
+              y="33"
+              textAnchor="middle"
+              fill="currentColor"
+              fontSize="12"
+              fontWeight="700"
+              letterSpacing="0.06em"
+            >
+              {stampInfo.placeName.slice(0, 14)}
+            </text>
+            <line
+              x1="22"
+              y1="43"
+              x2="110"
+              y2="43"
+              stroke="currentColor"
+              strokeWidth="1"
+              opacity="0.5"
+            />
+            <text
+              x="66"
+              y="57"
+              textAnchor="middle"
+              fill="currentColor"
+              fontSize="10"
+              fontWeight="600"
+              letterSpacing="0.12em"
+            >
+              {formatStampMonthYear(stampInfo.dateMs)}
+            </text>
+          </svg>
+        </div>
+      )}
+
+      {/* 리캡 엔딩 오버레이 카드 */}
+      <AnimatePresence>
+        {phase === "recap" && (
+          <motion.div
+            initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
+            transition={SPRING_GENTLE}
+            className="bg-background/94 border-border/80 shadow-elevated absolute inset-x-3 bottom-3 z-[410] mx-auto max-w-md overflow-hidden rounded-2xl border backdrop-blur-xl"
+          >
+            <div className="relative h-28 w-full overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/illustrations/travel-rewind-cover.webp"
+                alt=""
+                className="size-full object-cover"
+              />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/illustrations/trip-recap-badge.webp"
+                alt=""
+                className="absolute right-3 bottom-2 h-14 w-auto object-contain drop-shadow-sm"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("rewindClose")}
+                onClick={onClose}
+                className="bg-background/85 text-foreground hover:bg-background absolute top-2 right-2 rounded-full"
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+
+            <div className="p-3.5">
+              <p className="text-foreground text-sm font-bold tracking-tight">
+                {trip.title ?? t("rewindRecapTitle")}
+              </p>
+              <div className="mt-2.5 grid grid-cols-3 gap-2">
+                <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+                  <p className="text-muted-foreground text-[10px] font-medium">
+                    {t("rewindRecapDistance")}
+                  </p>
+                  <p className="text-foreground mt-0.5 text-sm font-bold">
+                    <RollingNumber
+                      value={Math.round(trip.totalDistanceKm)}
+                      format={(n) => fmt.distance(n)}
+                    />
+                  </p>
+                </div>
+                <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+                  <p className="text-muted-foreground text-[10px] font-medium">
+                    {t("rewindRecapStops")}
+                  </p>
+                  <p className="text-foreground mt-0.5 text-sm font-bold">
+                    <RollingNumber value={trip.stops.length} />
+                  </p>
+                </div>
+                <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+                  <p className="text-muted-foreground text-[10px] font-medium">
+                    {t("rewindRecapMoments")}
+                  </p>
+                  <p className="text-foreground mt-0.5 text-sm font-bold">
+                    <RollingNumber value={trip.momentCount} />
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center gap-2">
+                <Button type="button" size="sm" className="flex-1 rounded-xl" onClick={onReplay}>
+                  <RotateCcw className="size-3.5" />
+                  {t("rewindReplay")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="rounded-xl"
+                  onClick={onClose}
+                >
+                  {t("rewindDone")}
+                </Button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 하단 폴라로이드 + 모핑 필 컨트롤러 */}
+      {phase !== "recap" && (
+        <div
+          className={cn(
+            "pointer-events-none absolute inset-x-3 z-[402] flex flex-col items-center",
+            phase === "idle" && hasStaticPreview ? "bottom-[108px]" : "bottom-3",
+          )}
+        >
+          <AnimatePresence>
+            {showPolaroid && (
+              <div className="pointer-events-auto">
+                <StopPolaroidCard
+                  stop={activeStop}
+                  stopIdx={stopIndex}
+                  onOpenMoment={onOpenStopMoment}
+                />
+              </div>
+            )}
+          </AnimatePresence>
+
+          <motion.div
+            layout={!reduced}
+            transition={SPRING_GENTLE}
+            className={cn(
+              "bg-background/88 border-border/80 pointer-events-auto border shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+              phase === "idle"
+                ? "shadow-soft inline-flex items-center gap-1.5 rounded-full p-1"
+                : "shadow-elevated w-full max-w-md rounded-2xl px-3 py-2.5",
+            )}
+          >
+            {phase === "idle" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onStart}
+                  aria-label={t("rewindIdleLabel", { count: trip.stops.length })}
+                  className="bg-primary text-primary-foreground inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-transform active:scale-[0.97]"
+                >
+                  <Play className="size-3.5 fill-current" />
+                  <span>{t("rewindStart")}</span>
+                  <span className="opacity-80">
+                    · {t("rewindStops", { count: trip.stops.length })}
+                  </span>
+                </button>
+                {trips.length >= 2 && (
+                  <select
+                    aria-label={t("rewindTripSelector")}
+                    value={tripIndex}
+                    onChange={(e) => onSelectTrip(Number(e.target.value))}
+                    className="text-foreground bg-muted/70 max-w-28 truncate rounded-full px-2.5 py-1.5 text-[11px] font-medium outline-none"
+                  >
+                    {trips.map((tr, idx) => (
+                      <option key={tr.id} value={idx}>
+                        {tr.title ?? t("rewindTripDefault", { index: idx + 1 })}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    className="shrink-0 rounded-full"
+                    aria-label={isPlaying ? t("rewindPause") : t("rewindPlay")}
+                    onClick={onTogglePlay}
+                  >
+                    {isPlaying ? (
+                      <Pause className="size-3.5" />
+                    ) : (
+                      <Play className="ml-0.5 size-3.5 fill-current" />
+                    )}
+                  </Button>
+
+                  <div className="min-w-0 flex-1">
+                    <MagneticScrubber
+                      count={trip.stops.length}
+                      activeIndex={stopIndex}
+                      onChange={onScrubStop}
+                      ariaLabel={t("rewindScrubber")}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label={t("rewindSpeed", { speed })}
+                    onClick={onToggleSpeed}
+                    className="bg-muted text-foreground hover:bg-muted/80 shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums"
+                  >
+                    {speed}x
+                  </button>
+
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={soundEnabled ? t("rewindSoundOff") : t("rewindSoundOn")}
+                    onClick={onToggleSound}
+                  >
+                    {soundEnabled ? (
+                      <Volume2 className="size-3.5" />
+                    ) : (
+                      <VolumeX className="size-3.5" />
+                    )}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("rewindClose")}
+                    onClick={onClose}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+
+                <div className="text-muted-foreground flex items-center justify-between px-1 text-[11px]">
+                  <span className="text-foreground truncate font-medium">
+                    {activeStop?.placeName ?? trip.title ?? t("rewindStart")}
+                  </span>
+                  <span className="shrink-0 tabular-nums">
+                    <RollingNumber value={stopIndex + 1} /> / {trip.stops.length} ·{" "}
+                    <RollingNumber value={cumulativeKm} format={(n) => fmt.distance(n)} />
+                  </span>
+                </div>
+              </div>
+            )}
+          </motion.div>
+        </div>
+      )}
+    </>
+  );
+}
