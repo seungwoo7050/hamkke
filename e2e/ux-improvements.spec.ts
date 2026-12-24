@@ -134,6 +134,119 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     });
   });
 
+  // 메타데이터 미입력 정리 배너·스캔·위치 추천 모킹 (tRPC httpBatchLink 병합 요청 대응).
+  let scannedOnce = false;
+  let suggestionsApplied = false;
+  await page.route("**/api/trpc/*moment.*", async (route) => {
+    const url = new URL(route.request().url());
+    const procs = url.pathname.split("/").pop()!.split(",");
+    const isBatch = url.searchParams.get("batch") === "1";
+
+    const svgDataUrl =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='%23f2653a'/%3E%3C/svg%3E";
+
+    const mockFor = (proc: string): unknown | undefined => {
+      if (proc === "moment.list") {
+        return {
+          result: {
+            data: {
+              json: {
+                moments: [],
+                nextCursor: undefined,
+                missingMetaCount: scannedOnce ? 0 : 1,
+                unscannedMissingCount: scannedOnce ? 0 : 1,
+              },
+            },
+          },
+        };
+      }
+      if (proc === "moment.scanMissingMetadata") {
+        scannedOnce = true;
+        return {
+          result: {
+            data: {
+              json: { scanned: 1, updated: 1, failed: 0, remaining: 0 },
+            },
+          },
+        };
+      }
+      if (proc === "moment.locationSuggestions") {
+        return {
+          result: {
+            data: {
+              json: {
+                windowMinutes: 60,
+                hasAnyLocatedMoments: true,
+                suggestions: suggestionsApplied
+                  ? []
+                  : [
+                      {
+                        momentId: "moment-missing-1",
+                        momentThumbUrl: svgDataUrl,
+                        momentKind: "image",
+                        momentTakenAt: "2026-12-14T05:12:00.000Z",
+                        momentUploaderId: a.userId,
+                        anchorId: "moment-anchor-1",
+                        anchorThumbUrl: svgDataUrl,
+                        anchorKind: "image",
+                        anchorTakenAt: "2026-12-14T05:00:00.000Z",
+                        anchorUploaderId: b.userId,
+                        isFromPartner: true,
+                        diffMinutes: 12,
+                        lat: 37.5446,
+                        lng: 127.056,
+                        placeName: "성수동 카페",
+                      },
+                    ],
+              },
+            },
+          },
+        };
+      }
+      if (proc === "moment.applyLocationSuggestions") {
+        suggestionsApplied = true;
+        return { result: { data: { json: { applied: 1, skipped: 0 } } } };
+      }
+      return undefined;
+    };
+
+    const hasUnmocked = procs.some((p) => mockFor(p) === undefined);
+    if (!isBatch) {
+      const single = mockFor(procs[0]!);
+      if (single !== undefined) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(single),
+        });
+      } else {
+        await route.fallback();
+      }
+      return;
+    }
+
+    if (!hasUnmocked) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(procs.map((p) => mockFor(p))),
+      });
+      return;
+    }
+
+    const realRes = await route.fetch();
+    const realJson = (await realRes.json()) as unknown[];
+    procs.forEach((p, idx) => {
+      const m = mockFor(p);
+      if (m !== undefined) realJson[idx] = m;
+    });
+    await route.fulfill({
+      status: realRes.status(),
+      contentType: "application/json",
+      body: JSON.stringify(realJson),
+    });
+  });
+
   await page.getByRole("tab", { name: "지나온" }).click();
   await page.getByRole("button", { name: "함께한 곳 기록하기" }).click();
   await expect(page.locator("[data-vaul-no-drag] .hamkke-map")).toBeVisible();
@@ -144,98 +257,6 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await expect(page.getByPlaceholder("예: 첫 데이트 카페")).toHaveValue("브루클린 브리지");
   await page.getByRole("button", { name: "선택한 위치로 기록" }).click();
   await expect(page.getByText("브루클린 브리지")).toBeVisible();
-
-  // 메타데이터 미입력 탭에서 기존 미스캔 원본 자동 불러오기 배너 및 스캔 완료 토스트 확인.
-  let scannedOnce = false;
-  await page.route("**/api/trpc/moment.list*", async (route) => {
-    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
-    const payload = {
-      result: {
-        data: {
-          json: {
-            moments: [],
-            nextCursor: undefined,
-            missingMetaCount: scannedOnce ? 0 : 1,
-            unscannedMissingCount: scannedOnce ? 0 : 1,
-          },
-        },
-      },
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(isBatch ? [payload] : payload),
-    });
-  });
-  await page.route("**/api/trpc/moment.scanMissingMetadata*", async (route) => {
-    scannedOnce = true;
-    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
-    const payload = {
-      result: {
-        data: {
-          json: { scanned: 1, updated: 1, failed: 0, remaining: 0 },
-        },
-      },
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(isBatch ? [payload] : payload),
-    });
-  });
-
-  let suggestionsApplied = false;
-  await page.route("**/api/trpc/moment.locationSuggestions*", async (route) => {
-    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
-    const svgDataUrl =
-      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='%23f2653a'/%3E%3C/svg%3E";
-    const payload = {
-      result: {
-        data: {
-          json: {
-            windowMinutes: 60,
-            hasAnyLocatedMoments: true,
-            suggestions: suggestionsApplied
-              ? []
-              : [
-                  {
-                    momentId: "moment-missing-1",
-                    momentThumbUrl: svgDataUrl,
-                    momentKind: "image",
-                    momentTakenAt: "2026-12-14T05:12:00.000Z",
-                    momentUploaderId: a.userId,
-                    anchorId: "moment-anchor-1",
-                    anchorThumbUrl: svgDataUrl,
-                    anchorKind: "image",
-                    anchorTakenAt: "2026-12-14T05:00:00.000Z",
-                    anchorUploaderId: b.userId,
-                    isFromPartner: true,
-                    diffMinutes: 12,
-                    lat: 37.5446,
-                    lng: 127.056,
-                    placeName: "성수동 카페",
-                  },
-                ],
-          },
-        },
-      },
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(isBatch ? [payload] : payload),
-    });
-  });
-  await page.route("**/api/trpc/moment.applyLocationSuggestions*", async (route) => {
-    suggestionsApplied = true;
-    const isBatch = new URL(route.request().url()).searchParams.get("batch") === "1";
-    const payload = { result: { data: { json: { applied: 1, skipped: 0 } } } };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(isBatch ? [payload] : payload),
-    });
-  });
 
   // 스토리 <-> 모아보기 보기 전환 확인 후, 조용한 정리 배너를 통해 정보 미입력 뷰로 진입한다.
   await expect(page.getByRole("tab", { name: "스토리" })).toBeVisible();
@@ -295,6 +316,7 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     });
   });
 
+  await page.getByRole("button", { name: "갤러리로 돌아가기" }).click();
   await page.getByRole("tab", { name: "지도" }).click();
   const mapEl = page.locator(".hamkke-map").first();
   await expect(mapEl).toBeVisible();
