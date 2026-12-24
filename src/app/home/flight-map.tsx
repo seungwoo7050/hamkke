@@ -5,6 +5,7 @@ import L, { latLngBounds } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { AttributionControl, MapContainer, Marker, Polyline, TileLayer } from "react-leaflet";
 import { greatCirclePath, greatCirclePoint } from "@/lib/flight";
+import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
 
 type LatLng = { lat: number; lng: number };
 
@@ -43,6 +44,8 @@ function screenBearing(a: [number, number], b: [number, number]) {
  * 부분은 점선)와 예정 시각으로 계산한 추정 위치. 실제 항적이 아니다.
  */
 export function FlightMap({ from, to, progress }: { from: LatLng; to: LatLng; progress: number }) {
+  const isDark = usePrefersDark();
+  const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
   const path = useMemo(() => greatCirclePath(from, to, 96), [from, to]);
   const split = Math.max(1, Math.round(progress * (path.length - 1)));
   const flown = path.slice(0, split + 1);
@@ -56,24 +59,38 @@ export function FlightMap({ from, to, progress }: { from: LatLng; to: LatLng; pr
   const end = path[path.length - 1];
 
   return (
-    <MapContainer
-      bounds={bounds}
-      scrollWheelZoom
-      className="hamkke-map h-64 w-full"
-      zoomControl
-      attributionControl={false}
-      minZoom={1}
-    >
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-      <AttributionControl position="bottomright" prefix={false} />
-      <Polyline positions={remaining} pathOptions={{ className: "flight-path-remaining" }} />
-      <Polyline positions={flown} pathOptions={{ className: "flight-path-flown" }} />
-      <Marker position={path[0]} icon={airportIcon(true)} />
-      <Marker position={end} icon={airportIcon(false)} />
-      <Marker position={herePoint} icon={planeIcon(bearing)} />
-    </MapContainer>
+    <div className="shadow-soft overflow-hidden rounded-2xl ring-1 ring-black/8 dark:ring-white/10">
+      <MapContainer
+        bounds={bounds}
+        scrollWheelZoom
+        className="hamkke-map hamkke-atlas h-64 w-full"
+        zoomControl
+        attributionControl={false}
+        minZoom={1}
+      >
+        <TileLayer
+          key={isDark ? "dark" : "light"}
+          attribution={tileConfig.attribution}
+          url={tileConfig.url}
+          maxZoom={tileConfig.maxZoom}
+          maxNativeZoom={tileConfig.maxNativeZoom}
+        />
+        {tileConfig.labelUrl && (
+          <TileLayer
+            key={isDark ? "dark-ref" : "light-ref"}
+            url={tileConfig.labelUrl}
+            maxZoom={tileConfig.maxZoom}
+            maxNativeZoom={tileConfig.maxNativeZoom}
+            zIndex={2}
+          />
+        )}
+        <AttributionControl position="bottomright" prefix={false} />
+        <Polyline positions={remaining} pathOptions={{ className: "flight-path-remaining" }} />
+        <Polyline positions={flown} pathOptions={{ className: "flight-path-flown" }} />
+        <Marker position={path[0]} icon={airportIcon(true)} />
+        <Marker position={end} icon={airportIcon(false)} />
+        <Marker position={herePoint} icon={planeIcon(bearing)} />
+      </MapContainer>
+    </div>
   );
 }

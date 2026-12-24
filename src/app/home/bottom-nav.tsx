@@ -5,8 +5,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { BookHeart, MessageCircle, UsersRound } from "lucide-react";
+import { motion } from "motion/react";
 import { useTranslations } from "next-intl";
 import { cn } from "cn";
+import { SPRING_SNAPPY, useReducedMotionSafe } from "@/lib/motion";
 import { useTRPC } from "@/trpc/client";
 import { useSpaceBroadcast } from "./realtime-context";
 import { useSpace } from "./space-context";
@@ -50,6 +52,7 @@ export function BottomNav() {
   const t = useTranslations("nav");
   const pathname = usePathname();
   const unread = useUnreadCount(pathname);
+  const reduced = useReducedMotionSafe();
 
   return (
     <nav
@@ -71,7 +74,7 @@ export function BottomNav() {
                 : undefined
             }
             className={cn(
-              "text-muted-foreground relative flex flex-col items-center gap-1 text-xs font-medium",
+              "text-muted-foreground duration-fast relative flex touch-manipulation flex-col items-center gap-1 text-xs font-medium transition-transform active:scale-[0.96]",
               active && "text-foreground font-semibold",
             )}
           >
@@ -82,9 +85,11 @@ export function BottomNav() {
               )}
             >
               {active && (
-                <span
+                <motion.span
+                  layoutId="bottom-nav-active-pill"
+                  transition={reduced ? { duration: 0 } : SPRING_SNAPPY}
                   aria-hidden
-                  className="nav-indicator-in bg-primary/15 absolute inset-0 rounded-full"
+                  className="bg-primary/15 absolute inset-0 rounded-full"
                 />
               )}
               <Icon className="relative size-6" />

@@ -12,8 +12,17 @@ import { Drawer as DrawerPrimitive } from "vaul";
  * 같아 별도로 덮어쓰지 않는다. snap point가 필요한 시트는 Root에
  * snapPoints/activeSnapPoint를 넘긴다.
  */
-function Drawer(props: React.ComponentProps<typeof DrawerPrimitive.Root>) {
-  return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
+function Drawer({
+  shouldScaleBackground = true,
+  ...props
+}: React.ComponentProps<typeof DrawerPrimitive.Root>) {
+  return (
+    <DrawerPrimitive.Root
+      data-slot="drawer"
+      shouldScaleBackground={shouldScaleBackground}
+      {...props}
+    />
+  );
 }
 
 function DrawerTrigger(props: React.ComponentProps<typeof DrawerPrimitive.Trigger>) {
@@ -49,7 +58,7 @@ function DrawerContent({
       <DrawerPrimitive.Content
         data-slot="drawer-content"
         className={cn(
-          "bg-background shadow-elevated fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-xl px-4 pb-6 outline-none",
+          "bg-background border-border/60 shadow-elevated fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl border-t px-4 pb-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] outline-none",
           className,
         )}
         {...props}
