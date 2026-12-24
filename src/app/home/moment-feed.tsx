@@ -29,6 +29,7 @@ import { cn } from "cn";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import type { LatLngPoint } from "@/components/location-picker-map";
+import type { MapMoment } from "./moment-map";
 import { MediaLightbox, type LightboxItem } from "@/components/media-lightbox";
 import { Button } from "@/components/ui/button";
 import { DateField, localTodayValue } from "@/components/ui/date-field";
@@ -90,8 +91,7 @@ const LocationPickerMap = dynamic(
 const MomentMap = dynamic(() => import("./moment-map").then((m) => m.MomentMap), { ssr: false });
 
 type Moment = inferRouterOutputs<AppRouter>["moment"]["list"]["moments"][number];
-type MapMomentPoint = inferRouterOutputs<AppRouter>["moment"]["mapPoints"][number];
-type EditableMoment = MapMomentPoint;
+type EditableMoment = MapMoment;
 type LocationSuggestionItem =
   inferRouterOutputs<AppRouter>["moment"]["locationSuggestions"]["suggestions"][number];
 type ViewMode = "story" | "grid" | "map" | "missingMeta";
@@ -120,6 +120,7 @@ export function MomentFeed() {
   const [addOpen, setAddOpen] = useState(false);
   const [view, setView] = useState<ViewMode>("story");
   const [sort, setSort] = useState<SortMode>("takenAt");
+  const [focusMomentId, setFocusMomentId] = useState<string | null>(null);
   const [lightboxState, setLightboxState] = useState<{
     items: EditableMoment[];
     index: number;
@@ -676,7 +677,12 @@ export function MomentFeed() {
             )}
           </div>
         ) : (
-          <MomentMap points={mapQuery.data ?? []} onOpenMoment={openMapLightbox} />
+          <MomentMap
+            points={mapQuery.data ?? []}
+            focusMomentId={focusMomentId}
+            onFocusHandled={() => setFocusMomentId(null)}
+            onOpenMoment={openMapLightbox}
+          />
         )
       ) : listQuery.isPending ? (
         <EditorialSkeleton />
@@ -727,6 +733,12 @@ export function MomentFeed() {
           }
         }}
         onDelete={(item) => deleteMutation.mutate({ id: item.id })}
+        onShowOnMap={(item) => {
+          if (item.lat == null || item.lng == null) return;
+          setLightboxState(null);
+          setFocusMomentId(item.id);
+          setView("map");
+        }}
       />
 
       <Drawer open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>

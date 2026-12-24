@@ -1,18 +1,23 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Calendar,
   ChevronLeft,
   ChevronRight,
   Download,
+  Film,
   MapPin,
   Pencil,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
@@ -20,6 +25,7 @@ import { dateOnly } from "@/lib/datetime";
 export type LightboxItem = {
   id: string;
   url: string;
+  thumbUrl?: string | null;
   kind: "image" | "video";
   caption?: string | null;
   uploaderLabel?: string;
@@ -33,6 +39,7 @@ export type LightboxItem = {
 };
 
 const SWIPE_THRESHOLD_PX = 48;
+const DISMISS_DRAG_PX = 90;
 
 export function MediaLightbox({
   items,
@@ -41,6 +48,7 @@ export function MediaLightbox({
   onClose,
   onEdit,
   onDelete,
+  onShowOnMap,
 }: {
   items: LightboxItem[];
   index: number | null;
@@ -48,15 +56,11 @@ export function MediaLightbox({
   onClose: () => void;
   onEdit?: (item: LightboxItem) => void;
   onDelete?: (item: LightboxItem) => void;
+  onShowOnMap?: (item: LightboxItem) => void;
 }) {
   const t = useTranslations("lightbox");
-  const fmt = useFormat();
-  const touchStartX = useRef<number | null>(null);
-
   const open = index !== null && index >= 0 && index < items.length;
   const current = open ? items[index] : null;
-  const hasPrev = open && index > 0;
-  const hasNext = open && index < items.length - 1;
 
   useEffect(() => {
     if (!open || index === null) return;
@@ -68,114 +72,347 @@ export function MediaLightbox({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, index, items.length, onIndexChange]);
 
-  const dateLabel = current?.takenAt
-    ? fmt.ymd(dateOnly(current.takenAt), { year: true, weekday: true })
-    : null;
-  const locationLabel =
-    current?.placeName?.trim() ||
-    (current?.lat != null && current?.lng != null
-      ? `${current.lat.toFixed(4)}, ${current.lng.toFixed(4)}`
-      : null);
+  // 인접 ±1 원본 이미지를 백그라운드로 미리 로드해 넘김 시 깜빡임을 없앤다.
+  useEffect(() => {
+    if (!open || index === null || typeof window === "undefined") return;
+    const neighbors = [items[index - 1], items[index + 1]];
+    for (const n of neighbors) {
+      if (n && n.kind === "image") {
+        const img = new window.Image();
+        img.src = n.url;
+      }
+    }
+  }, [open, index, items]);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-zinc-900/95" />
-        <DialogPrimitive.Content
-          aria-describedby={undefined}
-          className="fixed inset-0 z-50 flex flex-col text-zinc-50 outline-none"
+        {current && index !== null && (
+          <LightboxContent
+            key={current.id}
+            items={items}
+            index={index}
+            current={current}
+            onIndexChange={onIndexChange}
+            onClose={onClose}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            onShowOnMap={onShowOnMap}
+          />
+        )}
+        {!current && (
+          <DialogPrimitive.Title className="sr-only">{t("title")}</DialogPrimitive.Title>
+        )}
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
+
+function LightboxContent({
+  items,
+  index,
+  current,
+  onIndexChange,
+  onClose,
+  onEdit,
+  onDelete,
+  onShowOnMap,
+}: {
+  items: LightboxItem[];
+  index: number;
+  current: LightboxItem;
+  onIndexChange: (nextIndex: number) => void;
+  onClose: () => void;
+  onEdit?: (item: LightboxItem) => void;
+  onDelete?: (item: LightboxItem) => void;
+  onShowOnMap?: (item: LightboxItem) => void;
+}) {
+  const t = useTranslations("lightbox");
+  const fmt = useFormat();
+  const prefersReducedMotion = useReducedMotion();
+
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+
+  const touchRef = useRef<{
+    startX: number;
+    startY: number;
+    lastTapAt: number;
+    pinchStartDist: number | null;
+    pinchStartZoom: number;
+    panStart: { x: number; y: number };
+    moved: boolean;
+  }>({
+    startX: 0,
+    startY: 0,
+    lastTapAt: 0,
+    pinchStartDist: null,
+    pinchStartZoom: 1,
+    panStart: { x: 0, y: 0 },
+    moved: false,
+  });
+  const activeThumbRef = useRef<HTMLButtonElement | null>(null);
+
+  const hasPrev = index > 0;
+  const hasNext = index < items.length - 1;
+
+  useEffect(() => {
+    if (activeThumbRef.current) {
+      activeThumbRef.current.scrollIntoView({
+        inline: "center",
+        block: "nearest",
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+      });
+    }
+  }, [index, prefersReducedMotion]);
+
+  const toggleZoom = useCallback(() => {
+    setZoom((prev) => {
+      if (prev > 1.05) {
+        setPan({ x: 0, y: 0 });
+        return 1;
+      }
+      return 2.2;
+    });
+  }, []);
+
+  const dateLabel = current.takenAt
+    ? fmt.ymd(dateOnly(current.takenAt), { year: true, weekday: true })
+    : null;
+  const locationLabel =
+    current.placeName?.trim() ||
+    (current.lat != null && current.lng != null
+      ? `${current.lat.toFixed(4)}, ${current.lng.toFixed(4)}`
+      : null);
+  const hasLocation = current.lat != null && current.lng != null;
+
+  return (
+    <>
+      <DialogPrimitive.Overlay
+        className="fixed inset-0 z-50 bg-zinc-900/95 transition-opacity"
+        style={{
+          opacity: dragOffsetY > 0 ? Math.max(0.35, 1 - dragOffsetY / 320) : 1,
+        }}
+      />
+      <DialogPrimitive.Content
+        aria-describedby={undefined}
+        className="fixed inset-0 z-50 flex flex-col text-zinc-50 outline-none"
+      >
+        <DialogPrimitive.Title className="sr-only">{t("title")}</DialogPrimitive.Title>
+
+        {/* 상단 바 */}
+        <header
+          className={cn(
+            "duration-base ease-standard relative z-20 flex shrink-0 items-center justify-between px-3 py-3 transition-opacity",
+            chromeVisible ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("close")}
+              className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+              onClick={onClose}
+            >
+              <X className="size-5" />
+            </Button>
+            {items.length > 1 && (
+              <span className="text-sm font-medium text-zinc-300 tabular-nums">
+                {index + 1} / {items.length}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            {current.kind === "image" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("zoomToggle")}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={toggleZoom}
+              >
+                {zoom > 1.05 ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
+              </Button>
+            )}
+            {hasLocation && onShowOnMap && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("showOnMap")}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={() => onShowOnMap(current)}
+              >
+                <MapPin className="size-4" />
+              </Button>
+            )}
+            {current.canEdit && onEdit && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("edit")}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={() => onEdit(current)}
+              >
+                <Pencil className="size-4" />
+              </Button>
+            )}
+            <Button
+              asChild
+              variant="ghost"
+              size="icon"
+              aria-label={t("download")}
+              className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+            >
+              <a href={current.url} download target="_blank" rel="noreferrer">
+                <Download className="size-4" />
+              </a>
+            </Button>
+            {current.canDelete && onDelete && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("delete")}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={() => onDelete(current)}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            )}
+          </div>
+        </header>
+
+        {/* 중앙 원본 미디어 영역 (핀치·더블탭 줌 + 스와이프 + 드래그 닫기) */}
+        <div
+          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3"
           onTouchStart={(e) => {
-            touchStartX.current = e.touches[0]?.clientX ?? null;
+            if (e.touches.length === 2) {
+              const a = e.touches[0]!;
+              const b = e.touches[1]!;
+              touchRef.current.pinchStartDist = Math.hypot(
+                b.clientX - a.clientX,
+                b.clientY - a.clientY,
+              );
+              touchRef.current.pinchStartZoom = zoom;
+              touchRef.current.moved = true;
+              return;
+            }
+            const t0 = e.touches[0];
+            if (!t0) return;
+            touchRef.current.startX = t0.clientX;
+            touchRef.current.startY = t0.clientY;
+            touchRef.current.panStart = { ...pan };
+            touchRef.current.pinchStartDist = null;
+            touchRef.current.moved = false;
+          }}
+          onTouchMove={(e) => {
+            if (e.touches.length === 2 && touchRef.current.pinchStartDist) {
+              const a = e.touches[0]!;
+              const b = e.touches[1]!;
+              const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+              const nextZoom = Math.min(
+                4,
+                Math.max(
+                  1,
+                  touchRef.current.pinchStartZoom * (dist / touchRef.current.pinchStartDist),
+                ),
+              );
+              setZoom(nextZoom);
+              if (nextZoom <= 1.02) setPan({ x: 0, y: 0 });
+              return;
+            }
+            const t0 = e.touches[0];
+            if (!t0) return;
+            const dx = t0.clientX - touchRef.current.startX;
+            const dy = t0.clientY - touchRef.current.startY;
+            if (Math.hypot(dx, dy) > 8) touchRef.current.moved = true;
+
+            if (zoom > 1.05) {
+              setPan({
+                x: Math.max(-280, Math.min(280, touchRef.current.panStart.x + dx)),
+                y: Math.max(-280, Math.min(280, touchRef.current.panStart.y + dy)),
+              });
+            } else if (dy > 16 && Math.abs(dy) > Math.abs(dx)) {
+              setDragOffsetY(dy);
+            }
           }}
           onTouchEnd={(e) => {
-            if (touchStartX.current === null || index === null) return;
-            const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
-            const dx = endX - touchStartX.current;
-            touchStartX.current = null;
-            if (dx > SWIPE_THRESHOLD_PX && index > 0) onIndexChange(index - 1);
-            else if (dx < -SWIPE_THRESHOLD_PX && index < items.length - 1) onIndexChange(index + 1);
+            if (touchRef.current.pinchStartDist !== null) {
+              touchRef.current.pinchStartDist = null;
+              return;
+            }
+            const endTouch = e.changedTouches[0];
+            if (!endTouch) return;
+            const dx = endTouch.clientX - touchRef.current.startX;
+            const dy = endTouch.clientY - touchRef.current.startY;
+
+            if (zoom <= 1.05) {
+              if (dragOffsetY > DISMISS_DRAG_PX) {
+                onClose();
+                return;
+              }
+              setDragOffsetY(0);
+
+              if (
+                touchRef.current.moved &&
+                Math.abs(dx) > SWIPE_THRESHOLD_PX &&
+                Math.abs(dx) > Math.abs(dy)
+              ) {
+                if (dx > 0 && index > 0) onIndexChange(index - 1);
+                else if (dx < 0 && index < items.length - 1) onIndexChange(index + 1);
+                return;
+              }
+
+              if (!touchRef.current.moved && current.kind === "image") {
+                const now = Date.now();
+                if (now - touchRef.current.lastTapAt < 280) {
+                  touchRef.current.lastTapAt = 0;
+                  toggleZoom();
+                } else {
+                  touchRef.current.lastTapAt = now;
+                }
+              }
+            }
           }}
         >
-          <DialogPrimitive.Title className="sr-only">{t("title")}</DialogPrimitive.Title>
+          {hasPrev && chromeVisible && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("prev")}
+              className="absolute left-2 z-20 rounded-full bg-zinc-900/60 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+              onClick={() => onIndexChange(index - 1)}
+            >
+              <ChevronLeft className="size-6" />
+            </Button>
+          )}
 
-          {/* 상단 바 */}
-          <header className="flex shrink-0 items-center justify-between px-3 py-3">
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t("close")}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                onClick={onClose}
-              >
-                <X className="size-5" />
-              </Button>
-              {items.length > 1 && index !== null && (
-                <span className="text-sm font-medium text-zinc-300">
-                  {index + 1} / {items.length}
-                </span>
-              )}
-            </div>
-            {current && (
-              <div className="flex items-center gap-1">
-                {current.canEdit && onEdit && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("edit")}
-                    className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                    onClick={() => onEdit(current)}
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                )}
-                <Button
-                  asChild
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("download")}
-                  className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                >
-                  <a href={current.url} download target="_blank" rel="noreferrer">
-                    <Download className="size-4" />
-                  </a>
-                </Button>
-                {current.canDelete && onDelete && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("delete")}
-                    className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                    onClick={() => onDelete(current)}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                )}
-              </div>
-            )}
-          </header>
-
-          {/* 중앙 원본 미디어 영역 */}
-          <div className="relative flex min-h-0 flex-1 items-center justify-center px-3">
-            {hasPrev && index !== null && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t("prev")}
-                className="absolute left-2 z-10 rounded-full bg-zinc-900/60 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                onClick={() => onIndexChange(index - 1)}
-              >
-                <ChevronLeft className="size-6" />
-              </Button>
-            )}
-            {current &&
-              (current.kind === "video" ? (
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={current.id}
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
+              animate={{
+                opacity: 1,
+                scale: 1,
+                y: dragOffsetY,
+              }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
+              transition={{
+                duration: prefersReducedMotion ? 0.1 : 0.18,
+                ease: [0.32, 0.72, 0, 1],
+              }}
+              className="flex max-h-full max-w-full items-center justify-center"
+            >
+              {current.kind === "video" ? (
                 <video
-                  key={current.id}
                   src={current.url}
                   controls
                   autoPlay
@@ -185,51 +422,106 @@ export function MediaLightbox({
               ) : (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  key={current.id}
                   src={current.url}
                   alt={current.caption ?? t("photoAlt")}
-                  className="max-h-full max-w-full rounded-md object-contain select-none"
+                  onDoubleClick={toggleZoom}
+                  onClick={() => {
+                    if (zoom <= 1.05) setChromeVisible((v) => !v);
+                  }}
+                  style={{
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition:
+                      zoom === 1 ? "transform 200ms cubic-bezier(0.32, 0.72, 0, 1)" : undefined,
+                  }}
+                  className="max-h-full max-w-full cursor-zoom-in rounded-md object-contain select-none"
                 />
-              ))}
-            {hasNext && index !== null && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t("next")}
-                className="absolute right-2 z-10 rounded-full bg-zinc-900/60 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
-                onClick={() => onIndexChange(index + 1)}
-              >
-                <ChevronRight className="size-6" />
-              </Button>
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          {hasNext && chromeVisible && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("next")}
+              className="absolute right-2 z-20 rounded-full bg-zinc-900/60 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+              onClick={() => onIndexChange(index + 1)}
+            >
+              <ChevronRight className="size-6" />
+            </Button>
+          )}
+        </div>
+
+        {/* 하단 메타데이터 + 필름스트립 */}
+        <footer
+          className={cn(
+            "duration-base ease-standard relative z-20 mx-auto flex w-full max-w-md shrink-0 flex-col gap-2 px-4 pt-3 pb-5 text-sm transition-opacity",
+            chromeVisible ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
+          {current.caption && (
+            <p className="font-handwritten text-xl leading-snug text-zinc-50">{current.caption}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-300">
+            {current.uploaderLabel && <span>{current.uploaderLabel}</span>}
+            {current.canEdit !== undefined && (
+              <>
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="size-3.5" />
+                  {dateLabel ?? t("noDate")}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="size-3.5" />
+                  {locationLabel ?? t("noLocation")}
+                </span>
+              </>
             )}
           </div>
 
-          {/* 하단 메타데이터 바 */}
-          {current && (
-            <footer className="mx-auto flex w-full max-w-md shrink-0 flex-col gap-1.5 px-4 pt-3 pb-6 text-sm">
-              {current.caption && (
-                <p className="text-base font-medium text-zinc-50">{current.caption}</p>
-              )}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-300">
-                {current.uploaderLabel && <span>{current.uploaderLabel}</span>}
-                {current.canEdit !== undefined && (
-                  <>
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="size-3.5" />
-                      {dateLabel ?? t("noDate")}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="size-3.5" />
-                      {locationLabel ?? t("noLocation")}
-                    </span>
-                  </>
-                )}
-              </div>
-            </footer>
+          {items.length > 1 && (
+            <nav
+              aria-label={t("filmstripLabel")}
+              className="chat-scrollbar mt-1 flex items-center gap-1.5 overflow-x-auto py-1"
+            >
+              {items.map((item, idx) => {
+                const active = idx === index;
+                const thumbSrc = item.thumbUrl ?? (item.kind === "image" ? item.url : null);
+                return (
+                  <button
+                    key={item.id}
+                    ref={active ? activeThumbRef : undefined}
+                    type="button"
+                    onClick={() => onIndexChange(idx)}
+                    aria-label={`${idx + 1} / ${items.length}`}
+                    className={cn(
+                      "shrink-0 overflow-hidden rounded-md transition-all",
+                      active
+                        ? "ring-primary size-11 scale-105 opacity-100 ring-2"
+                        : "size-9 opacity-55 hover:opacity-90",
+                    )}
+                  >
+                    {thumbSrc ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={thumbSrc}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <span className="grid size-full place-items-center bg-zinc-800 text-zinc-300">
+                        <Film className="size-3.5" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           )}
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+        </footer>
+      </DialogPrimitive.Content>
+    </>
   );
 }

@@ -1,18 +1,44 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import L, { latLngBounds } from "leaflet";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import L, { latLngBounds, type LatLngBoundsExpression } from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { Expand, MapPin, Play, Route } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Expand,
+  Film,
+  LocateFixed,
+  MapPin,
+  Maximize2,
+  Play,
+  Route,
+  X,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
-import { AttributionControl, MapContainer, Marker, Polyline, TileLayer } from "react-leaflet";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import {
+  AttributionControl,
+  MapContainer,
+  Marker,
+  Polyline,
+  TileLayer,
+  useMap,
+  useMapEvents,
+  ZoomControl,
+} from "react-leaflet";
+import Supercluster from "supercluster";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
+import { buildCurvedRouteSegments } from "@/lib/map-route";
+import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
 
 export type MapMoment = {
   id: string;
   mediaUrl: string;
+  thumbUrl?: string | null;
   mediaKind: "image" | "video";
   caption: string | null;
   takenAt: Date | string | null;
@@ -23,180 +49,820 @@ export type MapMoment = {
   uploaderId: string;
 };
 
+type ValidMapMoment = MapMoment & { lat: number; lng: number };
+
+type PointProps = {
+  cluster?: false;
+  momentId: string;
+  thumb: string | null;
+  mediaKind: "image" | "video";
+  time: number;
+};
+
+type ClusterProps = {
+  coverThumb: string | null;
+  secondThumb: string | null;
+  coverKind: "image" | "video";
+  latestTime: number;
+};
+
+const MAX_RENDERED_MARKERS = 40;
+const MAX_ICON_CACHE = 200;
+const iconCache = new Map<string, L.DivIcon>();
+
 function escapeAttr(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
 
-function thumbnailPinIcon(moment: MapMoment, selected: boolean, order?: number) {
-  const ring = selected ? "var(--color-ember)" : "var(--background)";
-  const scale = selected ? "transform:scale(1.12);" : "";
-  const badge =
-    order !== undefined
-      ? `<span style="position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;padding:0 4px;border-radius:9999px;background:var(--color-ember);color:var(--primary-foreground);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--background);">${order}</span>`
-      : "";
-  const inner =
-    moment.mediaKind === "video"
-      ? `<span style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;background:#18181b;color:#fafafa;font-size:14px;">▶</span>`
-      : `<img src="${escapeAttr(moment.mediaUrl)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`;
+function cacheIcon(key: string, factory: () => L.DivIcon): L.DivIcon {
+  const cached = iconCache.get(key);
+  if (cached) return cached;
+  const created = factory();
+  if (iconCache.size >= MAX_ICON_CACHE) {
+    const oldest = iconCache.keys().next().value;
+    if (oldest !== undefined) iconCache.delete(oldest);
+  }
+  iconCache.set(key, created);
+  return created;
+}
 
-  return L.divIcon({
-    className: "",
-    html: `<div style="position:relative;width:40px;height:40px;${scale}"><div style="width:40px;height:40px;border-radius:10px;overflow:hidden;border:2.5px solid ${ring};box-shadow:0 4px 12px rgba(24,24,27,0.28);background:var(--muted);">${inner}</div>${badge}</div>`,
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
+function getSinglePinIcon(
+  thumb: string | null,
+  mediaKind: "image" | "video",
+  selected: boolean,
+  routeRole?: "start" | "end",
+) {
+  const key = `s:${thumb ?? "none"}:${mediaKind}:${selected ? 1 : 0}:${routeRole ?? ""}`;
+  return cacheIcon(key, () => {
+    const ring = selected ? "var(--color-ember)" : "var(--background)";
+    const scale = selected ? "transform:scale(1.1);" : "";
+    const shadow = selected ? "0 8px 24px rgba(24,24,27,0.38)" : "0 4px 14px rgba(24,24,27,0.28)";
+    const inner = thumb
+      ? `<img src="${escapeAttr(thumb)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+      : `<span style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;background:#18181b;color:#fafafa;font-size:14px;">▶</span>`;
+    const videoDot =
+      mediaKind === "video" && thumb
+        ? `<span style="position:absolute;right:3px;bottom:3px;width:14px;height:14px;border-radius:9999px;background:rgba(24,24,27,0.72);color:#fafafa;font-size:8px;display:flex;align-items:center;justify-content:center;">▶</span>`
+        : "";
+    const roleDot = routeRole
+      ? `<span style="position:absolute;top:-4px;left:-4px;width:11px;height:11px;border-radius:9999px;background:${
+          routeRole === "start" ? "var(--dusk-ink, #4b4468)" : "var(--color-ember)"
+        };border:2px solid var(--background);"></span>`
+      : "";
+
+    return L.divIcon({
+      className: "",
+      html: `<div style="position:relative;width:44px;height:50px;${scale}transition:transform 150ms cubic-bezier(0.32,0.72,0,1);">
+        <div style="position:relative;width:44px;height:44px;border-radius:12px;overflow:hidden;border:2.5px solid ${ring};box-shadow:${shadow};background:var(--muted);">
+          ${inner}${videoDot}
+        </div>
+        ${roleDot}
+        <div style="width:10px;height:10px;margin:-6px auto 0;transform:rotate(45deg);background:${ring};border-radius:1px;"></div>
+      </div>`,
+      iconSize: [44, 50],
+      iconAnchor: [22, 48],
+    });
   });
 }
 
+function getClusterPinIcon(
+  coverThumb: string | null,
+  secondThumb: string | null,
+  coverKind: "image" | "video",
+  count: number,
+  selected: boolean,
+) {
+  const badgeText = count > 99 ? "99+" : String(count);
+  const key = `c:${coverThumb ?? "none"}:${secondThumb ?? "none"}:${coverKind}:${badgeText}:${selected ? 1 : 0}`;
+  return cacheIcon(key, () => {
+    const ring = selected ? "var(--color-ember)" : "var(--background)";
+    const scale = selected ? "transform:scale(1.08);" : "";
+    const backContent = secondThumb
+      ? `<img src="${escapeAttr(secondThumb)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;opacity:0.85;" />`
+      : "";
+    const frontContent = coverThumb
+      ? `<img src="${escapeAttr(coverThumb)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+      : `<span style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;background:#18181b;color:#fafafa;font-size:15px;">▶</span>`;
+
+    return L.divIcon({
+      className: "",
+      html: `<div style="position:relative;width:54px;height:56px;${scale}transition:transform 150ms cubic-bezier(0.32,0.72,0,1);">
+        <div style="position:absolute;top:2px;left:1px;width:46px;height:46px;border-radius:12px;overflow:hidden;transform:rotate(-7deg);background:var(--muted);border:2px solid var(--background);box-shadow:0 3px 10px rgba(24,24,27,0.22);">
+          ${backContent}
+        </div>
+        <div style="position:relative;margin:4px 0 0 4px;width:46px;height:46px;border-radius:12px;overflow:hidden;border:2.5px solid ${ring};box-shadow:0 8px 22px rgba(24,24,27,0.34);background:var(--muted);">
+          ${frontContent}
+        </div>
+        <span style="position:absolute;top:-3px;right:-2px;min-width:20px;height:20px;padding:0 5px;border-radius:9999px;background:var(--color-ember);color:#18181b;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;display:flex;align-items:center;justify-content:center;border:2px solid var(--background);box-shadow:0 2px 6px rgba(24,24,27,0.28);">${badgeText}</span>
+      </div>`,
+      iconSize: [54, 56],
+      iconAnchor: [27, 50],
+    });
+  });
+}
+
+const MemoMarker = memo(function MemoMarker({
+  position,
+  icon,
+  onClick,
+}: {
+  position: [number, number];
+  icon: L.DivIcon;
+  onClick: () => void;
+}) {
+  return <Marker position={position} icon={icon} eventHandlers={{ click: onClick }} />;
+});
+
+function MapController({
+  bounds,
+  fallbackCenter,
+  fitNonce,
+  focusPoint,
+  onViewportChange,
+}: {
+  bounds: LatLngBoundsExpression | null;
+  fallbackCenter: [number, number];
+  fitNonce: number;
+  focusPoint: ValidMapMoment | null;
+  onViewportChange: (bbox: [number, number, number, number], zoom: number) => void;
+}) {
+  const map = useMap();
+  const initialFitDoneRef = useRef(false);
+  const lastFitNonceRef = useRef(fitNonce);
+  const lastFocusIdRef = useRef<string | null>(null);
+
+  const emitViewport = useCallback(() => {
+    const b = map.getBounds().pad(0.15);
+    onViewportChange(
+      [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
+      Math.round(map.getZoom()),
+    );
+  }, [map, onViewportChange]);
+
+  useMapEvents({
+    moveend: emitViewport,
+    zoomend: emitViewport,
+  });
+
+  useEffect(() => {
+    map.invalidateSize();
+    emitViewport();
+  }, [map, emitViewport]);
+
+  useEffect(() => {
+    if (initialFitDoneRef.current && lastFitNonceRef.current === fitNonce) return;
+    initialFitDoneRef.current = true;
+    lastFitNonceRef.current = fitNonce;
+    if (bounds) {
+      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: fitNonce > 0 });
+    } else {
+      map.setView(fallbackCenter, 13);
+    }
+  }, [map, bounds, fallbackCenter, fitNonce]);
+
+  useEffect(() => {
+    if (!focusPoint || lastFocusIdRef.current === focusPoint.id) return;
+    lastFocusIdRef.current = focusPoint.id;
+    map.flyTo([focusPoint.lat, focusPoint.lng], Math.max(map.getZoom(), 15), { duration: 0.45 });
+  }, [map, focusPoint]);
+
+  return null;
+}
+
+function AtlasViewportLayer({
+  index,
+  pointById,
+  selectedId,
+  routeStartId,
+  routeEndId,
+  showRoute,
+  bounds,
+  fallbackCenter,
+  fitNonce,
+  focusPoint,
+  onSelectCluster,
+  onSelectSingle,
+}: {
+  index: Supercluster<PointProps, ClusterProps>;
+  pointById: Map<string, ValidMapMoment>;
+  selectedId: string | null;
+  routeStartId: string | null;
+  routeEndId: string | null;
+  showRoute: boolean;
+  bounds: LatLngBoundsExpression | null;
+  fallbackCenter: [number, number];
+  fitNonce: number;
+  focusPoint: ValidMapMoment | null;
+  onSelectCluster: (clusterId: number, lat: number, lng: number, zoom: number) => void;
+  onSelectSingle: (momentId: string) => void;
+}) {
+  const [viewport, setViewport] = useState<{
+    bbox: [number, number, number, number];
+    zoom: number;
+  }>({
+    bbox: [-180, -85, 180, 85],
+    zoom: 3,
+  });
+
+  const handleViewportChange = useCallback(
+    (bbox: [number, number, number, number], zoom: number) => {
+      setViewport({ bbox, zoom });
+    },
+    [],
+  );
+
+  const clusters = useMemo(() => {
+    const raw = index.getClusters(viewport.bbox, viewport.zoom);
+    return raw.slice(0, MAX_RENDERED_MARKERS);
+  }, [index, viewport]);
+
+  return (
+    <>
+      <MapController
+        bounds={bounds}
+        fallbackCenter={fallbackCenter}
+        fitNonce={fitNonce}
+        focusPoint={focusPoint}
+        onViewportChange={handleViewportChange}
+      />
+      {clusters.map((feature) => {
+        const [lng, lat] = feature.geometry.coordinates as [number, number];
+        const props = feature.properties;
+
+        if (props.cluster === true) {
+          const icon = getClusterPinIcon(
+            props.coverThumb,
+            props.secondThumb,
+            props.coverKind,
+            props.point_count,
+            false,
+          );
+          return (
+            <MemoMarker
+              key={`cluster-${props.cluster_id}`}
+              position={[lat, lng]}
+              icon={icon}
+              onClick={() => onSelectCluster(props.cluster_id, lat, lng, viewport.zoom)}
+            />
+          );
+        }
+
+        const moment = pointById.get(props.momentId);
+        if (!moment) return null;
+        const routeRole = showRoute
+          ? moment.id === routeStartId
+            ? "start"
+            : moment.id === routeEndId
+              ? "end"
+              : undefined
+          : undefined;
+        const icon = getSinglePinIcon(
+          props.thumb,
+          props.mediaKind,
+          selectedId === moment.id,
+          routeRole,
+        );
+        return (
+          <MemoMarker
+            key={moment.id}
+            position={[lat, lng]}
+            icon={icon}
+            onClick={() => onSelectSingle(moment.id)}
+          />
+        );
+      })}
+    </>
+  );
+}
+
 /**
- * 위치 메타데이터가 기록된 사진·영상을 지도에 썸네일 핀으로 표시하고,
- * 촬영일 순 동선(Polyline) 토글과 원본 뷰어 연동을 제공한다.
+ * 위치 메타데이터가 기록된 사진·영상을 CARTO 에디토리얼 지도 + Supercluster 포토 스택 핀,
+ * 전체화면 확장 시트, 클러스터 스와이프 캐러셀, 부드러운 곡선 동선으로 시각화한다.
  */
 export function MomentMap({
   points,
+  focusMomentId,
+  onFocusHandled,
   onOpenMoment,
 }: {
   points: MapMoment[];
-  onOpenMoment: (momentId: string) => void;
+  focusMomentId?: string | null;
+  onFocusHandled?: () => void;
+  onOpenMoment: (momentId: string, scopedItems?: MapMoment[]) => void;
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
+  const isDark = usePrefersDark();
+  const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
+
+  const [expanded, setExpanded] = useState(false);
   const [showRoute, setShowRoute] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [monthFilter, setMonthFilter] = useState<string>("all");
+  const [fitNonce, setFitNonce] = useState(0);
+  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const [carouselState, setCarouselState] = useState<{
+    items: ValidMapMoment[];
+    index: number;
+  } | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const previewTouchStartX = useRef<number | null>(null);
 
   const validPoints = useMemo(
-    () =>
-      points.filter(
-        (p): p is MapMoment & { lat: number; lng: number } => p.lat !== null && p.lng !== null,
-      ),
+    () => points.filter((p): p is ValidMapMoment => p.lat !== null && p.lng !== null),
     [points],
   );
 
-  const selected =
-    validPoints.find((p) => p.id === selectedId) ?? validPoints[validPoints.length - 1] ?? null;
+  const monthOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of validPoints) {
+      const ymd = dateOnly(p.takenAt ?? p.createdAt);
+      const key = `${ymd.y}-${String(ymd.m).padStart(2, "0")}`;
+      if (!map.has(key)) {
+        map.set(key, fmt.yearMonth(ymd.y, ymd.m));
+      }
+    }
+    return [...map.entries()];
+  }, [validPoints, fmt]);
 
-  const routePositions = useMemo<[number, number][]>(
-    () => validPoints.map((p) => [p.lat, p.lng]),
-    [validPoints],
+  const filteredPoints = useMemo(() => {
+    if (monthFilter === "all") return validPoints;
+    return validPoints.filter((p) => {
+      const ymd = dateOnly(p.takenAt ?? p.createdAt);
+      return `${ymd.y}-${String(ymd.m).padStart(2, "0")}` === monthFilter;
+    });
+  }, [validPoints, monthFilter]);
+
+  const pointById = useMemo(() => new Map(filteredPoints.map((p) => [p.id, p])), [filteredPoints]);
+
+  const distinctPlaceCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of filteredPoints) {
+      const label = p.placeName?.trim() || `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+      set.add(label);
+    }
+    return set.size;
+  }, [filteredPoints]);
+
+  const clusterIndex = useMemo(() => {
+    const index = new Supercluster<PointProps, ClusterProps>({
+      radius: 52,
+      maxZoom: 17,
+      map: (props) => ({
+        coverThumb: props.thumb,
+        secondThumb: null,
+        coverKind: props.mediaKind,
+        latestTime: props.time,
+      }),
+      reduce: (acc, props) => {
+        if (props.latestTime >= acc.latestTime) {
+          if (acc.coverThumb && acc.coverThumb !== props.coverThumb) {
+            acc.secondThumb = acc.coverThumb;
+          }
+          acc.coverThumb = props.coverThumb;
+          acc.coverKind = props.coverKind;
+          acc.latestTime = props.latestTime;
+        } else if (!acc.secondThumb && props.coverThumb && props.coverThumb !== acc.coverThumb) {
+          acc.secondThumb = props.coverThumb;
+        }
+      },
+    });
+    const features: Parameters<typeof index.load>[0] = filteredPoints.map((p) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [p.lng, p.lat] },
+      properties: {
+        momentId: p.id,
+        thumb: p.thumbUrl ?? (p.mediaKind === "image" ? p.mediaUrl : null),
+        mediaKind: p.mediaKind,
+        time: new Date(p.takenAt ?? p.createdAt).getTime(),
+      },
+    }));
+    index.load(features);
+    return index;
+  }, [filteredPoints]);
+
+  const curvedRouteSegments = useMemo(
+    () => (showRoute ? buildCurvedRouteSegments(filteredPoints) : []),
+    [filteredPoints, showRoute],
   );
 
-  const bounds = useMemo(() => {
-    if (routePositions.length < 2) return null;
-    return latLngBounds(routePositions).pad(0.2);
-  }, [routePositions]);
+  const bounds = useMemo<LatLngBoundsExpression | null>(() => {
+    if (filteredPoints.length < 2) return null;
+    return latLngBounds(filteredPoints.map((p) => [p.lat, p.lng] as [number, number])).pad(0.18);
+  }, [filteredPoints]);
 
-  const mapKey = useMemo(() => validPoints.map((p) => p.id).join(","), [validPoints]);
+  const fallbackCenter = useMemo<[number, number]>(
+    () =>
+      filteredPoints.length > 0
+        ? [filteredPoints[0]!.lat, filteredPoints[0]!.lng]
+        : [37.5665, 126.978],
+    [filteredPoints],
+  );
+
+  const focusPoint = useMemo(
+    () => (focusMomentId ? (validPoints.find((p) => p.id === focusMomentId) ?? null) : null),
+    [focusMomentId, validPoints],
+  );
+
+  const defaultSelected = filteredPoints[filteredPoints.length - 1] ?? null;
+  const activeCarousel =
+    carouselState ??
+    (focusPoint ? { items: [focusPoint], index: 0 } : null) ??
+    (!previewDismissed && defaultSelected ? { items: [defaultSelected], index: 0 } : null);
+  const activeItem = activeCarousel?.items[activeCarousel.index] ?? null;
+
+  const handleSelectSingle = useCallback(
+    (momentId: string) => {
+      const found = pointById.get(momentId);
+      if (!found) return;
+      onFocusHandled?.();
+      setPreviewDismissed(false);
+      setCarouselState({ items: [found], index: 0 });
+    },
+    [pointById, onFocusHandled],
+  );
+
+  const handleSelectCluster = useCallback(
+    (clusterId: number, lat: number, lng: number, currentZoom: number) => {
+      const expansionZoom = Math.min(clusterIndex.getClusterExpansionZoom(clusterId), 17);
+      const map = mapInstanceRef.current;
+      if (map && currentZoom < 16 && expansionZoom > currentZoom) {
+        map.flyTo([lat, lng], expansionZoom, { duration: 0.35 });
+        return;
+      }
+      const leaves = clusterIndex.getLeaves(clusterId, 50);
+      const leafMoments = leaves
+        .map((leaf) => pointById.get(leaf.properties.momentId))
+        .filter((m): m is ValidMapMoment => Boolean(m));
+      if (leafMoments.length > 0) {
+        onFocusHandled?.();
+        setPreviewDismissed(false);
+        setCarouselState({ items: leafMoments, index: 0 });
+      }
+    },
+    [clusterIndex, pointById, onFocusHandled],
+  );
+
+  const stepCarousel = useCallback((delta: number) => {
+    setCarouselState((prev) => {
+      if (!prev || prev.items.length <= 1) return prev;
+      const nextIdx = (prev.index + delta + prev.items.length) % prev.items.length;
+      return { ...prev, index: nextIdx };
+    });
+  }, []);
 
   if (validPoints.length === 0) return null;
 
-  return (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-muted-foreground text-xs">
-          {t("mapCount", { count: validPoints.length })}
-        </span>
-        {validPoints.length >= 2 && (
-          <Button
+  const routeStartId = filteredPoints[0]?.id ?? null;
+  const routeEndId = filteredPoints[filteredPoints.length - 1]?.id ?? null;
+
+  const renderAtlasCanvas = (isFullscreen: boolean) => (
+    <div
+      className={cn(
+        "relative w-full overflow-hidden",
+        isFullscreen
+          ? "h-full"
+          : "shadow-soft h-[400px] max-h-[56svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
+      )}
+    >
+      <MapContainer
+        ref={mapInstanceRef}
+        preferCanvas
+        center={fallbackCenter}
+        zoom={13}
+        scrollWheelZoom
+        className="hamkke-map hamkke-atlas size-full"
+        zoomControl={false}
+        attributionControl={false}
+        minZoom={1}
+        worldCopyJump
+      >
+        <TileLayer
+          key={isDark ? "dark" : "light"}
+          attribution={tileConfig.attribution}
+          url={tileConfig.url}
+          maxZoom={tileConfig.maxZoom}
+        />
+        <ZoomControl position="topright" />
+        <AttributionControl position="bottomright" prefix={false} />
+
+        {showRoute &&
+          curvedRouteSegments.map((seg, idx) => (
+            <Polyline
+              key={`glow-${idx}`}
+              positions={seg}
+              pathOptions={{
+                color: "#f2653a",
+                weight: 6,
+                opacity: 0.18,
+                lineCap: "round",
+              }}
+            />
+          ))}
+        {showRoute &&
+          curvedRouteSegments.map((seg, idx) => (
+            <Polyline
+              key={`arc-${idx}`}
+              positions={seg}
+              pathOptions={{
+                color: "#f2653a",
+                weight: 2.25,
+                opacity: 0.9,
+                dashArray: "2 7",
+                lineCap: "round",
+              }}
+            />
+          ))}
+
+        <AtlasViewportLayer
+          index={clusterIndex}
+          pointById={pointById}
+          selectedId={activeItem?.id ?? null}
+          routeStartId={routeStartId}
+          routeEndId={routeEndId}
+          showRoute={showRoute}
+          bounds={bounds}
+          fallbackCenter={fallbackCenter}
+          fitNonce={fitNonce}
+          focusPoint={focusPoint}
+          onSelectCluster={handleSelectCluster}
+          onSelectSingle={handleSelectSingle}
+        />
+      </MapContainer>
+
+      {/* 상단 플로팅 필 + 필터 컨트롤 */}
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-3 top-3 z-[400] flex flex-col gap-1.5 pr-10",
+          isFullscreen && "pt-[env(safe-area-inset-top)]",
+        )}
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="bg-background/90 border-border/80 shadow-soft text-foreground pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium backdrop-blur-md">
+            <MapPin className="text-primary size-3.5 shrink-0" />
+            {t("mapSummary", { places: distinctPlaceCount, count: filteredPoints.length })}
+          </span>
+
+          {filteredPoints.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => setShowRoute((v) => !v)}
+              className={cn(
+                "duration-fast ease-standard shadow-soft pointer-events-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium backdrop-blur-md transition-colors",
+                showRoute
+                  ? "bg-primary text-primary-foreground border-primary font-semibold"
+                  : "bg-background/90 text-foreground border-border/80 hover:bg-muted",
+              )}
+            >
+              <Route className="size-3.5" />
+              {showRoute ? t("hideRoute") : t("showRoute")}
+            </button>
+          )}
+
+          <button
             type="button"
-            variant={showRoute ? "default" : "outline"}
-            size="xs"
-            onClick={() => setShowRoute((v) => !v)}
+            aria-label={t("mapFitAll")}
+            onClick={() => {
+              onFocusHandled?.();
+              setFitNonce((n) => n + 1);
+            }}
+            className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted pointer-events-auto grid size-7 place-items-center rounded-full border backdrop-blur-md"
           >
-            <Route className="size-3.5" />
-            {showRoute ? t("hideRoute") : t("showRoute")}
-          </Button>
+            <LocateFixed className="size-3.5" />
+          </button>
+
+          <button
+            type="button"
+            aria-label={isFullscreen ? t("mapCollapse") : t("mapExpand")}
+            onClick={() => setExpanded((v) => !v)}
+            className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted pointer-events-auto grid size-7 place-items-center rounded-full border backdrop-blur-md"
+          >
+            {isFullscreen ? <X className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+          </button>
+        </div>
+
+        {(showRoute || isFullscreen) && monthOptions.length > 1 && (
+          <div className="chat-scrollbar pointer-events-auto flex items-center gap-1 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMonthFilter("all");
+                setFitNonce((n) => n + 1);
+              }}
+              className={cn(
+                "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
+                monthFilter === "all"
+                  ? "bg-primary text-primary-foreground border-primary font-semibold"
+                  : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
+              )}
+            >
+              {t("mapFilterAll")}
+            </button>
+            {monthOptions.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  setMonthFilter(key);
+                  setFitNonce((n) => n + 1);
+                }}
+                className={cn(
+                  "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
+                  monthFilter === key
+                    ? "bg-primary text-primary-foreground border-primary font-semibold"
+                    : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
-      <div className="border-border overflow-hidden rounded-lg border">
-        <MapContainer
-          key={mapKey}
-          {...(bounds
-            ? { bounds }
-            : {
-                center: [validPoints[0].lat, validPoints[0].lng] as [number, number],
-                zoom: 13,
-              })}
-          scrollWheelZoom
-          className="hamkke-map h-72 w-full"
-          zoomControl
-          attributionControl={false}
-          minZoom={1}
-          worldCopyJump
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
-          <AttributionControl position="bottomright" prefix={false} />
-          {showRoute && routePositions.length >= 2 && (
-            <Polyline positions={routePositions} pathOptions={{ className: "moment-route-path" }} />
+      {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 */}
+      {activeItem && activeCarousel && (
+        <div
+          className={cn(
+            "bg-background/92 border-border/80 shadow-elevated absolute inset-x-3 bottom-3 z-[400] rounded-2xl border p-2.5 backdrop-blur-md",
+            isFullscreen && "mx-auto max-w-md",
           )}
-          {validPoints.map((point, idx) => (
-            <Marker
-              key={point.id}
-              position={[point.lat, point.lng]}
-              icon={thumbnailPinIcon(
-                point,
-                selected?.id === point.id,
-                showRoute ? idx + 1 : undefined,
-              )}
-              eventHandlers={{ click: () => setSelectedId(point.id) }}
-            />
-          ))}
-        </MapContainer>
-      </div>
-
-      {selected && (
-        <div className="bg-muted flex items-center gap-3 rounded-lg p-2.5">
-          <button
-            type="button"
-            onClick={() => onOpenMoment(selected.id)}
-            className="bg-background relative size-14 shrink-0 overflow-hidden rounded-md"
-          >
-            {selected.mediaKind === "video" ? (
-              <>
-                <video
-                  src={selected.mediaUrl}
-                  muted
-                  playsInline
-                  preload="metadata"
-                  className="pointer-events-none size-full bg-zinc-900 object-cover"
+          onTouchStart={(e) => {
+            previewTouchStartX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (previewTouchStartX.current === null || activeCarousel.items.length <= 1) return;
+            const endX = e.changedTouches[0]?.clientX ?? previewTouchStartX.current;
+            const dx = endX - previewTouchStartX.current;
+            previewTouchStartX.current = null;
+            if (dx > 40) stepCarousel(-1);
+            else if (dx < -40) stepCarousel(1);
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                onOpenMoment(
+                  activeItem.id,
+                  activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
+                )
+              }
+              aria-label={activeItem.caption ?? t("viewOriginal")}
+              className="bg-muted relative size-16 shrink-0 overflow-hidden rounded-xl ring-1 ring-black/8 dark:ring-white/10"
+            >
+              {activeItem.thumbUrl || activeItem.mediaKind === "image" ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={activeItem.thumbUrl ?? activeItem.mediaUrl}
+                  alt={activeItem.caption ?? t("altDefault")}
+                  decoding="async"
+                  className="size-full object-cover"
                 />
-                <span className="absolute inset-0 grid place-items-center bg-zinc-900/40 text-zinc-50">
-                  <Play className="size-4 fill-current" />
+              ) : (
+                <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                  <Film className="size-5 opacity-80" />
                 </span>
-              </>
-            ) : (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={selected.mediaUrl}
-                alt={selected.caption ?? t("altDefault")}
-                className="size-full object-cover"
-              />
-            )}
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="text-foreground flex items-center gap-1 truncate text-sm font-semibold">
-              <MapPin className="text-ember size-3.5 shrink-0" />
-              {selected.placeName?.trim() ||
-                `${selected.lat.toFixed(4)}, ${selected.lng.toFixed(4)}`}
-            </p>
-            <p className="text-muted-foreground truncate text-xs">
-              {fmt.ymd(dateOnly(selected.takenAt ?? selected.createdAt), { year: true })}
-              {selected.caption ? ` · ${selected.caption}` : ""}
-            </p>
+              )}
+              {activeItem.mediaKind === "video" && (
+                <span className="absolute right-1 bottom-1 grid size-5 place-items-center rounded-full bg-zinc-900/70 text-zinc-50">
+                  <Play className="ml-0.5 size-2.5 fill-current" />
+                </span>
+              )}
+            </button>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-foreground flex min-w-0 items-center gap-1 truncate text-xs font-semibold">
+                  <MapPin className="text-ember size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {activeItem.placeName?.trim() ||
+                      `${activeItem.lat.toFixed(4)}, ${activeItem.lng.toFixed(4)}`}
+                  </span>
+                </p>
+                {activeCarousel.items.length > 1 && (
+                  <span className="text-muted-foreground shrink-0 text-[11px] font-semibold tabular-nums">
+                    {t("mapClusterCounter", {
+                      current: activeCarousel.index + 1,
+                      total: activeCarousel.items.length,
+                    })}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-muted-foreground mt-0.5 text-[11px]">
+                {fmt.ymd(dateOnly(activeItem.takenAt ?? activeItem.createdAt), { year: true })}
+              </p>
+
+              {activeItem.caption && (
+                <p className="font-handwritten text-foreground mt-0.5 truncate text-base leading-tight">
+                  {activeItem.caption}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("viewOriginal")}
+                onClick={() =>
+                  onOpenMoment(
+                    activeItem.id,
+                    activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
+                  )
+                }
+              >
+                <Expand className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("closePreview")}
+                onClick={() => {
+                  onFocusHandled?.();
+                  setPreviewDismissed(true);
+                  setCarouselState(null);
+                }}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("viewOriginal")}
-            onClick={() => onOpenMoment(selected.id)}
-          >
-            <Expand className="size-4" />
-          </Button>
+
+          {activeCarousel.items.length > 1 && (
+            <div className="border-border/50 mt-2 flex items-center justify-between gap-2 border-t pt-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("mapClusterPrev")}
+                onClick={() => stepCarousel(-1)}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
+              <div className="chat-scrollbar flex items-center gap-1 overflow-x-auto py-0.5">
+                {activeCarousel.items.slice(0, 12).map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-label={item.caption ?? t("viewOriginal")}
+                    onClick={() => setCarouselState({ ...activeCarousel, index: idx })}
+                    className={cn(
+                      "size-7 shrink-0 overflow-hidden rounded-md transition-all",
+                      idx === activeCarousel.index
+                        ? "ring-primary ring-2"
+                        : "opacity-60 hover:opacity-100",
+                    )}
+                  >
+                    {item.thumbUrl || item.mediaKind === "image" ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.thumbUrl ?? item.mediaUrl}
+                        alt=""
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                        <Film className="size-3" />
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("mapClusterNext")}
+                onClick={() => stepCarousel(1)}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>
+  );
+
+  return (
+    <>
+      {!expanded && renderAtlasCanvas(false)}
+
+      <DialogPrimitive.Root open={expanded} onOpenChange={setExpanded}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="bg-background/80 fixed inset-0 z-40 backdrop-blur-sm" />
+          <DialogPrimitive.Content
+            aria-describedby={undefined}
+            className="bg-background fixed inset-0 z-40 h-dvh w-full outline-none"
+          >
+            <DialogPrimitive.Title className="sr-only">{t("viewMap")}</DialogPrimitive.Title>
+            {expanded && renderAtlasCanvas(true)}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+    </>
   );
 }

@@ -237,7 +237,15 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     });
   });
 
-  await page.getByRole("tab", { name: /정보 미입력/ }).click();
+  // 스토리 <-> 모아보기 보기 전환 확인 후, 조용한 정리 배너를 통해 정보 미입력 뷰로 진입한다.
+  await expect(page.getByRole("tab", { name: "스토리" })).toBeVisible();
+  await page.getByRole("tab", { name: "모아보기" }).click();
+  await expect(page.getByRole("tab", { name: "모아보기" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  await page.getByRole("button", { name: /날짜·위치가 비어 있는 1건 정리하기/ }).click();
 
   // 같은 시간대 사진 위치 추천 카드(시간 범위 토글 + 일괄 적용) 확인.
   await expect(page.getByText("같은 시간대 사진 위치 추천")).toBeVisible();
@@ -293,6 +301,12 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await expect(mapEl.locator(".leaflet-control-zoom")).toBeVisible();
   const box = await mapEl.boundingBox();
   expect(box).not.toBeNull();
+
+  // 전체화면 아틀라스 확장 -> 닫기 확인
+  await page.getByRole("button", { name: "지도 크게 보기" }).click();
+  await expect(page.getByRole("button", { name: "지도 닫기" })).toBeVisible();
+  await page.getByRole("button", { name: "지도 닫기" }).click();
+  await expect(page.getByRole("button", { name: "지도 크게 보기" })).toBeVisible();
 
   await page.getByRole("button", { name: "원본 보기" }).click();
   await expect(page.getByRole("dialog", { name: "미디어 원본 보기" })).toBeVisible();
