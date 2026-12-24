@@ -304,6 +304,10 @@ model Moment {
   spaceId     String
   uploaderId  String
   mediaUrl    String
+  // 갤러리·지도·위치추천용 경량 WebP/JPEG 썸네일·비디오 포스터의 R2 키.
+  thumbUrl    String?
+  // 썸네일 R2 크기(바이트, 비용 관측용 - 사용자 저장 용량 한도에는 미포함).
+  thumbSize   Int?
   mediaKind   MediaKind @default(image)
   // R2 파일 크기(바이트) - 스페이스 저장 용량 상한 계산용.
   mediaSize   Int?
@@ -320,6 +324,8 @@ model Moment {
   durationSec       Int?
   // 기존 R2 원본 파일 메타데이터 1회 스캔 완료 시각(멱등 마커).
   metadataScannedAt DateTime?
+  // 레거시 썸네일 백필 시도/영구 실패 마커(미지원 코덱 무한 재시도 방지).
+  thumbAttemptedAt  DateTime?
   createdAt         DateTime  @default(now())
 
   space    Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)

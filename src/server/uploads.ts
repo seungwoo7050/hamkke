@@ -5,6 +5,7 @@ import { translator } from "@/i18n/server";
 import type { Db } from "@/lib/plan";
 import { prisma } from "@/lib/prisma";
 import { deleteUpload, headUpload } from "@/lib/r2";
+import { MAX_THUMB_BYTES, THUMB_IMAGE_TYPES } from "@/lib/upload-limits";
 
 type Folder = "messages" | "moments";
 
@@ -18,6 +19,11 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** 업로드 주소를 발급할 임시 키. 서버만 만든다. */
 export function newUploadKey(folder: Folder, spaceId: string) {
   return `${PENDING_PREFIX}${folder}/${spaceId}/${randomUUID()}`;
+}
+
+/** 추억 썸네일/비디오 포스터 전용 임시 키. 원본 키 정규식과 분리한다. */
+export function newThumbUploadKey(spaceId: string) {
+  return `${PENDING_PREFIX}moments/${spaceId}/t/${randomUUID()}`;
 }
 
 // 등록할 때 키 모양과 자기 스페이스인지, 실제로 올라왔는지, 올라온 형식이 허용
@@ -41,6 +47,39 @@ export async function verifyUpload(
 
   const head = await headUpload(key);
   if (!head || !expected.allowedTypes.includes(head.contentType)) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: t("errors.uploadNotFound") });
+  }
+  return {
+    size: head.size,
+    contentType: head.contentType,
+    finalKey: key.slice(PENDING_PREFIX.length),
+  };
+}
+
+/**
+ * 추억 썸네일/비디오 포스터 업로드 검증.
+ * 허용 형식(webp/jpeg)과 크기 상한(250KB)을 R2 HeadObject로 재확인한다.
+ */
+export async function verifyThumbUpload(
+  key: string,
+  expected: {
+    spaceId: string;
+    locale?: string | null;
+  },
+) {
+  const t = translator(expected.locale);
+  const pattern = new RegExp(`^${PENDING_PREFIX}moments/${expected.spaceId}/t/${UUID}$`);
+  if (!pattern.test(key)) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: t("errors.uploadNotFound") });
+  }
+
+  const head = await headUpload(key);
+  if (
+    !head ||
+    head.size <= 0 ||
+    head.size > MAX_THUMB_BYTES ||
+    !(THUMB_IMAGE_TYPES as readonly string[]).includes(head.contentType)
+  ) {
     throw new TRPCError({ code: "BAD_REQUEST", message: t("errors.uploadNotFound") });
   }
   return {
@@ -99,5 +138,27 @@ export async function deleteUploadIfUnreferenced(
   ]);
   if (remainingMoments + remainingMessages > 0) return false;
   await deleteFn(key);
+  return true;
+}
+
+/**
+ * 썸네일 R2 키가 다른 추억에서 참조되지 않을 때만 실제 R2 오브젝트를 삭제한다.
+ */
+export async function deleteThumbIfUnreferenced(
+  thumbKey: string,
+  spaceId: string,
+  excludeMomentId: string,
+  db: Db = prisma,
+  deleteFn: (k: string) => Promise<void> = deleteUpload,
+): Promise<boolean> {
+  const remaining = await db.moment.count({
+    where: {
+      spaceId,
+      thumbUrl: thumbKey,
+      id: { not: excludeMomentId },
+    },
+  });
+  if (remaining > 0) return false;
+  await deleteFn(thumbKey);
   return true;
 }

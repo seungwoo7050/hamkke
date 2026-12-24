@@ -21,8 +21,14 @@ export const MAX_UPLOAD_MB = {
 // 기본 녹화(.mov)다.
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
 export const VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm"] as const;
+export const THUMB_IMAGE_TYPES = ["image/webp", "image/jpeg"] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
 export type VideoType = (typeof VIDEO_TYPES)[number];
+export type ThumbImageType = (typeof THUMB_IMAGE_TYPES)[number];
+
+/** 갤러리·지도용 썸네일/비디오 포스터 규격 상한(긴 변 640px, 최대 250KB). */
+export const THUMB_MAX_EDGE = 640;
+export const MAX_THUMB_BYTES = 250 * 1024;
 
 /** 형식으로 사진인지 영상인지 가른다. 목록에 없으면 null. */
 export function mediaKindOf(contentType: string): "image" | "video" | null {

@@ -72,6 +72,8 @@ const LocationPickerMap = dynamic(
 const MomentMap = dynamic(() => import("./moment-map").then((m) => m.MomentMap), { ssr: false });
 
 type Moment = inferRouterOutputs<AppRouter>["moment"]["list"]["moments"][number];
+type MapMomentPoint = inferRouterOutputs<AppRouter>["moment"]["mapPoints"][number];
+type EditableMoment = MapMomentPoint;
 type LocationSuggestionItem =
   inferRouterOutputs<AppRouter>["moment"]["locationSuggestions"]["suggestions"][number];
 type ViewMode = "gallery" | "map" | "missingMeta";
@@ -131,10 +133,10 @@ export function MomentFeed() {
   const [view, setView] = useState<ViewMode>("gallery");
   const [sort, setSort] = useState<SortMode>("takenAt");
   const [lightboxState, setLightboxState] = useState<{
-    items: Moment[];
+    items: EditableMoment[];
     index: number;
   } | null>(null);
-  const [editing, setEditing] = useState<Moment | null>(null);
+  const [editing, setEditing] = useState<EditableMoment | null>(null);
   const [syncWindow, setSyncWindow] = useState<LocationSyncWindowMinutes>(
     DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   );
@@ -1617,7 +1619,7 @@ function MomentEditForm({
   onDone,
   onSaved,
 }: {
-  moment: Moment;
+  moment: EditableMoment;
   suggestion: LocationSuggestionItem | null;
   partnerName: string;
   onDone: () => void;

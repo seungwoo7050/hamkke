@@ -12,18 +12,23 @@ import {
   FILE_HASH_REGEX,
   IMAGE_TYPES,
   MAX_BATCH_UPLOAD_COUNT,
+  MAX_THUMB_BYTES,
   MAX_UPLOAD_BYTES,
+  THUMB_IMAGE_TYPES,
   VIDEO_TYPES,
   mediaKindOf,
 } from "@/lib/upload-limits";
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { consumeOrThrow } from "@/server/rate-limit";
-import { momentScanCheck, uploadUrlCheck } from "@/server/request-limits";
+import { momentScanCheck, momentThumbBackfillCheck, uploadUrlCheck } from "@/server/request-limits";
 import { scanSpaceMissingMoments } from "@/server/moment-backfill";
 import { assertStorageAvailable, reclaimStorageIfNeeded } from "@/server/storage-quota";
 import {
+  deleteThumbIfUnreferenced,
   deleteUploadIfUnreferenced,
+  newThumbUploadKey,
   newUploadKey,
+  verifyThumbUpload,
   verifyUpload,
   withUploadRegistrationLock,
 } from "@/server/uploads";
@@ -48,6 +53,7 @@ const fileHashSchema = z.string().regex(FILE_HASH_REGEX);
 const createMomentInput = z
   .object({
     key: z.string().min(1),
+    thumbKey: z.string().min(1).optional(),
     fileHash: fileHashSchema.optional(),
     caption: z.string().trim().max(300).optional(),
     ...momentMetaFields,
@@ -60,6 +66,7 @@ const createMomentInput = z
 const createFromSharedHashInput = z
   .object({
     fileHash: fileHashSchema,
+    thumbKey: z.string().min(1).optional(),
     caption: z.string().trim().max(300).optional(),
     ...momentMetaFields,
     width: z.number().int().positive().max(20_000).nullish(),
@@ -99,9 +106,15 @@ async function assertMomentQuota(
   }
 }
 
-async function withDownloadUrls(rows: MomentRow[]) {
+async function withDownloadUrls<T extends { mediaUrl: string; thumbUrl: string | null }>(
+  rows: T[],
+) {
   return Promise.all(
-    rows.map(async (row) => ({ ...row, mediaUrl: await createDownloadUrl(row.mediaUrl) })),
+    rows.map(async (row) => ({
+      ...row,
+      mediaUrl: await createDownloadUrl(row.mediaUrl),
+      thumbUrl: row.thumbUrl ? await createDownloadUrl(row.thumbUrl) : null,
+    })),
   );
 }
 
@@ -148,6 +161,12 @@ export const momentRouter = router({
           contentType: z.enum(ALLOWED_TYPES),
           size: z.number().int().positive(),
           fileHash: fileHashSchema.optional(),
+          thumb: z
+            .object({
+              contentType: z.enum(THUMB_IMAGE_TYPES),
+              size: z.number().int().positive().max(MAX_THUMB_BYTES),
+            })
+            .optional(),
         })
         // 상한은 종류마다 다르다(사진 10MB, 영상 100MB).
         .refine((v) => v.size <= MAX_UPLOAD_BYTES[mediaKindOf(v.contentType)!], {
@@ -176,6 +195,15 @@ export const momentRouter = router({
 
       const key = newUploadKey("moments", ctx.space.id);
       const uploadUrl = await createUploadUrl(key, input.contentType, input.size);
+      if (input.thumb) {
+        const thumbKey = newThumbUploadKey(ctx.space.id);
+        const thumbUploadUrl = await createUploadUrl(
+          thumbKey,
+          input.thumb.contentType,
+          input.thumb.size,
+        );
+        return { uploadUrl, key, thumbUploadUrl, thumbKey };
+      }
       return { uploadUrl, key };
     }),
 
@@ -202,6 +230,12 @@ export const momentRouter = router({
           allowedTypes: ALLOWED_TYPES,
           locale: ctx.locale,
         });
+        const verifiedThumb = input.thumbKey
+          ? await verifyThumbUpload(input.thumbKey, {
+              spaceId: ctx.space.id,
+              locale: ctx.locale,
+            })
+          : null;
         const { dedupedCount, prunedMessageIds } = await reclaimStorageIfNeeded(
           ctx.space.id,
           size,
@@ -212,12 +246,17 @@ export const momentRouter = router({
         // 목록 안인 것을 확인했으므로 null이 아니다.
         const mediaKind = mediaKindOf(contentType)!;
         await promoteUpload(input.key, finalKey);
+        if (input.thumbKey && verifiedThumb) {
+          await promoteUpload(input.thumbKey, verifiedThumb.finalKey);
+        }
 
         const created = await tx.moment.create({
           data: {
             spaceId: ctx.space.id,
             uploaderId: ctx.session.user.id,
             mediaUrl: finalKey,
+            thumbUrl: verifiedThumb?.finalKey ?? null,
+            thumbSize: verifiedThumb?.size ?? null,
             mediaKind,
             mediaSize: size,
             fileHash: input.fileHash ?? null,
@@ -242,6 +281,7 @@ export const momentRouter = router({
     return {
       ...moment,
       mediaUrl: await createDownloadUrl(moment.mediaUrl),
+      thumbUrl: moment.thumbUrl ? await createDownloadUrl(moment.thumbUrl) : null,
       prunedChatMediaCount: prunedMessageIds.length,
       dedupedChatMediaCount: dedupedCount,
     };
@@ -279,11 +319,22 @@ export const momentRouter = router({
             message: translator(ctx.locale)("errors.uploadNotFound"),
           });
         }
+        const verifiedThumb = input.thumbKey
+          ? await verifyThumbUpload(input.thumbKey, {
+              spaceId: ctx.space.id,
+              locale: ctx.locale,
+            })
+          : null;
+        if (input.thumbKey && verifiedThumb) {
+          await promoteUpload(input.thumbKey, verifiedThumb.finalKey);
+        }
         return tx.moment.create({
           data: {
             spaceId: ctx.space.id,
             uploaderId: ctx.session.user.id,
             mediaUrl: source.content,
+            thumbUrl: verifiedThumb?.finalKey ?? null,
+            thumbSize: verifiedThumb?.size ?? null,
             mediaKind: source.type === "video" ? "video" : "image",
             mediaSize: source.mediaSize,
             fileHash: input.fileHash,
@@ -302,6 +353,7 @@ export const momentRouter = router({
       return {
         ...moment,
         mediaUrl: await createDownloadUrl(moment.mediaUrl),
+        thumbUrl: moment.thumbUrl ? await createDownloadUrl(moment.thumbUrl) : null,
         prunedChatMediaCount: 0,
         dedupedChatMediaCount: 0,
       };
@@ -326,7 +378,11 @@ export const momentRouter = router({
     if (input.placeName !== undefined) data.placeName = input.placeName || null;
 
     const updated = await prisma.moment.update({ where: { id: existing.id }, data });
-    return { ...updated, mediaUrl: await createDownloadUrl(updated.mediaUrl) };
+    return {
+      ...updated,
+      mediaUrl: await createDownloadUrl(updated.mediaUrl),
+      thumbUrl: updated.thumbUrl ? await createDownloadUrl(updated.thumbUrl) : null,
+    };
   }),
 
   list: spaceProcedure
@@ -397,9 +453,9 @@ export const momentRouter = router({
               : Prisma.empty;
 
         rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
-          SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
-                 "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
-                 "durationSec", "metadataScannedAt", "createdAt"
+          SELECT "id", "spaceId", "uploaderId", "mediaUrl", "thumbUrl", "thumbSize", "mediaKind",
+                 "mediaSize", "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width",
+                 "height", "durationSec", "metadataScannedAt", "thumbAttemptedAt", "createdAt"
           FROM "Moment"
           WHERE "spaceId" = ${ctx.space.id}
           ${filterClause}
@@ -453,6 +509,7 @@ export const momentRouter = router({
           id: true,
           uploaderId: true,
           mediaUrl: true,
+          thumbUrl: true,
           mediaKind: true,
           takenAt: true,
           lat: true,
@@ -492,8 +549,8 @@ export const momentRouter = router({
       for (const s of matched) {
         const target = rowById.get(s.momentId);
         const anchor = rowById.get(s.anchorId);
-        if (target) uniqueKeys.add(target.mediaUrl);
-        if (anchor) uniqueKeys.add(anchor.mediaUrl);
+        if (target) uniqueKeys.add(target.thumbUrl ?? target.mediaUrl);
+        if (anchor) uniqueKeys.add(anchor.thumbUrl ?? anchor.mediaUrl);
       }
       const signedMap = new Map<string, string>();
       await Promise.all(
@@ -509,12 +566,12 @@ export const momentRouter = router({
         return [
           {
             momentId: s.momentId,
-            momentThumbUrl: signedMap.get(target.mediaUrl) ?? "",
+            momentThumbUrl: signedMap.get(target.thumbUrl ?? target.mediaUrl) ?? "",
             momentKind: target.mediaKind,
             momentTakenAt: target.takenAt,
             momentUploaderId: target.uploaderId,
             anchorId: s.anchorId,
-            anchorThumbUrl: signedMap.get(anchor.mediaUrl) ?? "",
+            anchorThumbUrl: signedMap.get(anchor.thumbUrl ?? anchor.mediaUrl) ?? "",
             anchorKind: anchor.mediaKind,
             anchorTakenAt: anchor.takenAt,
             anchorUploaderId: s.anchorUploaderId,
@@ -596,20 +653,110 @@ export const momentRouter = router({
       });
     }),
 
-  // 미디어맵 및 촬영일 순 동선 표시용 - 위치가 기록된 항목 전체를 시간 오름차순으로 돌려준다.
+  // 미디어맵 및 촬영일 순 동선 표시용 - 지도에 필요한 경량 컬럼만 시간 오름차순으로 돌려준다.
   mapPoints: spaceProcedure.query(async ({ ctx }) => {
-    const rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
-      SELECT "id", "spaceId", "uploaderId", "mediaUrl", "mediaKind", "mediaSize",
-             "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width", "height",
-             "durationSec", "metadataScannedAt", "createdAt"
+    type MapMomentRow = Pick<
+      MomentRow,
+      | "id"
+      | "uploaderId"
+      | "mediaUrl"
+      | "thumbUrl"
+      | "mediaKind"
+      | "caption"
+      | "takenAt"
+      | "lat"
+      | "lng"
+      | "placeName"
+      | "createdAt"
+    >;
+    const rows = await prisma.$queryRaw<MapMomentRow[]>(Prisma.sql`
+      SELECT "id", "uploaderId", "mediaUrl", "thumbUrl", "mediaKind",
+             "caption", "takenAt", "lat", "lng", "placeName", "createdAt"
       FROM "Moment"
       WHERE "spaceId" = ${ctx.space.id}
         AND "lat" IS NOT NULL
         AND "lng" IS NOT NULL
       ORDER BY COALESCE("takenAt", "createdAt") ASC, "id" ASC
+      LIMIT 3000
     `);
     return withDownloadUrls(rows);
   }),
+
+  // 레거시 추억(thumbUrl = null)에 대한 클라이언트 유휴 자가치유 백필용 썸네일 URL 발급.
+  createThumbBackfillUrl: spaceProcedure
+    .input(
+      z.object({
+        id: z.string().min(1),
+        contentType: z.enum(THUMB_IMAGE_TYPES),
+        size: z.number().int().positive().max(MAX_THUMB_BYTES),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const existing = await prisma.moment.findFirst({
+        where: { id: input.id, spaceId: ctx.space.id },
+        select: { id: true, thumbUrl: true },
+      });
+      if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+      if (existing.thumbUrl !== null) {
+        throw new TRPCError({ code: "CONFLICT" });
+      }
+      await consumeOrThrow(momentThumbBackfillCheck(ctx.space.id), ctx.locale);
+      const thumbKey = newThumbUploadKey(ctx.space.id);
+      const thumbUploadUrl = await createUploadUrl(thumbKey, input.contentType, input.size);
+      return { thumbUploadUrl, thumbKey };
+    }),
+
+  // 레거시 추억에 백필 썸네일을 연결한다(이미 thumbUrl이 있으면 덮어쓰지 않고 기존 URL 반환).
+  attachThumbnail: spaceProcedure
+    .input(z.object({ id: z.string().min(1), thumbKey: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      await consumeOrThrow(momentThumbBackfillCheck(ctx.space.id), ctx.locale);
+      return withUploadRegistrationLock(ctx.space.id, async (tx) => {
+        const existing = await tx.moment.findFirst({
+          where: { id: input.id, spaceId: ctx.space.id },
+          select: { id: true, thumbUrl: true },
+        });
+        if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+        if (existing.thumbUrl !== null) {
+          return {
+            id: existing.id,
+            thumbUrl: await createDownloadUrl(existing.thumbUrl),
+          };
+        }
+        const verified = await verifyThumbUpload(input.thumbKey, {
+          spaceId: ctx.space.id,
+          locale: ctx.locale,
+        });
+        await promoteUpload(input.thumbKey, verified.finalKey);
+        const updated = await tx.moment.update({
+          where: { id: existing.id },
+          data: {
+            thumbUrl: verified.finalKey,
+            thumbSize: verified.size,
+            thumbAttemptedAt: new Date(),
+          },
+          select: { id: true, thumbUrl: true },
+        });
+        return {
+          id: updated.id,
+          thumbUrl: updated.thumbUrl ? await createDownloadUrl(updated.thumbUrl) : null,
+        };
+      });
+    }),
+
+  // 미지원 코덱 등으로 썸네일 추출에 영구 실패한 레거시 추억을 표시해 재시도를 멈춘다.
+  markThumbnailFailed: spaceProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      await prisma.moment.updateMany({
+        where: { id: input.id, spaceId: ctx.space.id, thumbUrl: null },
+        data: { thumbAttemptedAt: new Date() },
+      });
+      return { ok: true };
+    }),
 
   // R2 파일을 먼저 지운다 - 채팅과 키를 공유 중이면 남은 참조가 0일 때만 삭제해
   // 한쪽 삭제가 다른 쪽 원본을 깨뜨리지 않게 보호한다.
@@ -618,11 +765,14 @@ export const momentRouter = router({
       // 올린 사람만 지운다 - 화면이 삭제 버튼을 올린 사람에게만 보이는 것과 같은 규칙.
       const moment = await tx.moment.findFirst({
         where: { id: input.id, spaceId: ctx.space.id, uploaderId: ctx.session.user.id },
-        select: { id: true, mediaUrl: true },
+        select: { id: true, mediaUrl: true, thumbUrl: true },
       });
       if (!moment) return;
 
       await deleteUploadIfUnreferenced(moment.mediaUrl, ctx.space.id, { momentId: moment.id }, tx);
+      if (moment.thumbUrl) {
+        await deleteThumbIfUnreferenced(moment.thumbUrl, ctx.space.id, moment.id, tx);
+      }
       await tx.moment.delete({ where: { id: moment.id } });
     });
     return { ok: true };

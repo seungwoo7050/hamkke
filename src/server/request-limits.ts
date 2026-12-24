@@ -42,6 +42,11 @@ export const REQUEST_LIMITS = {
     { max: 20, windowMs: 10 * MINUTE },
     { max: 60, windowMs: DAY },
   ],
+  // 레거시 추억 썸네일/비디오 포스터 유휴 백필 한도.
+  momentThumbBackfill: [
+    { max: 60, windowMs: 10 * MINUTE },
+    { max: 300, windowMs: DAY },
+  ],
   // 사서함 수동 답변 요청(콕 찌르기)은 12시간에 한 번만 보낼 수 있게 제한한다.
   questionRemind: [{ max: 1, windowMs: QUESTION_REMIND_COOLDOWN_MS }],
 } as const;
@@ -79,6 +84,14 @@ export const placeSearchCheck = (userId: string): Check[] => [
 
 export const momentScanCheck = (spaceId: string): Check[] => [
   { bucket: "moment.scan", subject: spaceId, limits: REQUEST_LIMITS.momentScan },
+];
+
+export const momentThumbBackfillCheck = (spaceId: string): Check[] => [
+  {
+    bucket: "moment.thumbBackfill",
+    subject: spaceId,
+    limits: REQUEST_LIMITS.momentThumbBackfill,
+  },
 ];
 
 export const questionRemindCheck = (userId: string): Check[] => [

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasR2 } from "@/test/services";
 import { prisma } from "@/lib/prisma";
 import { headUpload } from "@/lib/r2";
-import { deleteUploadIfUnreferenced } from "@/server/uploads";
+import { deleteThumbIfUnreferenced, deleteUploadIfUnreferenced } from "@/server/uploads";
 import { createCallerFactory } from "../init";
 import { appRouter } from "./_app";
 
@@ -750,6 +750,132 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
           items: [{ momentId: "m1", anchorId: "m2" }],
         }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+  });
+
+  describe("썸네일 업로드·참조 삭제·백필 API", () => {
+    it("createUploadUrl에 thumb를 함께 요청하면 동일 RPC에서 썸네일 업로드 URL을 발급한다", async () => {
+      const caller = await callerFor(userAId);
+      const res = await caller.moment.createUploadUrl({
+        contentType: "image/jpeg",
+        size: 1024 * 1024,
+        thumb: { contentType: "image/webp", size: 24_000 },
+      });
+
+      expect(res.key).toMatch(new RegExp(`^pending/moments/${spaceId}/`));
+      expect(res.thumbKey).toMatch(new RegExp(`^pending/moments/${spaceId}/t/`));
+      expect(res.thumbUploadUrl).toMatch(/^https:\/\/.*\.r2\.cloudflarestorage\.com\//);
+    });
+
+    it("createThumbBackfillUrl은 thumbUrl이 비어 있을 때만 발급하고 이미 있으면 CONFLICT를 돌려준다", async () => {
+      const caller = await callerFor(userAId);
+      const [missingThumb, hasThumb] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/legacy.jpg`,
+            thumbUrl: null,
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/with-thumb.jpg`,
+            thumbUrl: `moments/${spaceId}/t/existing-thumb`,
+            lat: 37.5665,
+            lng: 126.978,
+          },
+        }),
+      ]);
+
+      const issued = await caller.moment.createThumbBackfillUrl({
+        id: missingThumb.id,
+        contentType: "image/webp",
+        size: 18_000,
+      });
+      expect(issued.thumbKey).toMatch(new RegExp(`^pending/moments/${spaceId}/t/`));
+      expect(issued.thumbUploadUrl).toMatch(/^https:\/\//);
+
+      await expect(
+        caller.moment.createThumbBackfillUrl({
+          id: hasThumb.id,
+          contentType: "image/webp",
+          size: 18_000,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+
+      const mapPts = await caller.moment.mapPoints();
+      expect(mapPts).toHaveLength(1);
+      expect(mapPts[0]?.id).toBe(hasThumb.id);
+      expect(mapPts[0]?.thumbUrl).toMatch(/^https:\/\/.*\.r2\.cloudflarestorage\.com\//);
+    });
+
+    it("markThumbnailFailed는 thumbUrl이 비어 있는 항목에만 thumbAttemptedAt을 기록한다", async () => {
+      const caller = await callerFor(userAId);
+      const [missing, existing] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/fail-1.mov`,
+            mediaKind: "video",
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/ok-1.jpg`,
+            thumbUrl: `moments/${spaceId}/t/ok-1`,
+          },
+        }),
+      ]);
+
+      await caller.moment.markThumbnailFailed({ id: missing.id });
+      await caller.moment.markThumbnailFailed({ id: existing.id });
+
+      const [r1, r2] = await Promise.all([
+        prisma.moment.findUniqueOrThrow({ where: { id: missing.id } }),
+        prisma.moment.findUniqueOrThrow({ where: { id: existing.id } }),
+      ]);
+      expect(r1.thumbAttemptedAt).not.toBeNull();
+      expect(r2.thumbAttemptedAt).toBeNull();
+    });
+
+    it("deleteThumbIfUnreferenced는 남은 참조가 0일 때만 썸네일 R2 삭제를 호출한다", async () => {
+      const sharedThumbKey = `moments/${spaceId}/t/${randomUUID()}`;
+      const [m1, m2] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/a.jpg`,
+            thumbUrl: sharedThumbKey,
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/b.jpg`,
+            thumbUrl: sharedThumbKey,
+          },
+        }),
+      ]);
+
+      const deleteMock = vi.fn(async () => {});
+      expect(
+        await deleteThumbIfUnreferenced(sharedThumbKey, spaceId, m1.id, prisma, deleteMock),
+      ).toBe(false);
+      expect(deleteMock).not.toHaveBeenCalled();
+
+      await prisma.moment.delete({ where: { id: m2.id } });
+      expect(
+        await deleteThumbIfUnreferenced(sharedThumbKey, spaceId, m1.id, prisma, deleteMock),
+      ).toBe(true);
+      expect(deleteMock).toHaveBeenCalledWith(sharedThumbKey);
     });
   });
 });
