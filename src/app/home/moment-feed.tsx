@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import Image from "next/image";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
@@ -12,16 +11,18 @@ import {
   ArrowUpDown,
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Film,
+  Grid3X3,
   ImagePlus,
+  LayoutTemplate,
   Loader2,
   Map as MapIcon,
   MapPin,
-  Pencil,
-  Play,
+  Plus,
   RotateCcw,
   ScanSearch,
-  Trash2,
   X,
 } from "lucide-react";
 import { cn } from "cn";
@@ -31,11 +32,18 @@ import type { LatLngPoint } from "@/components/location-picker-map";
 import { MediaLightbox, type LightboxItem } from "@/components/media-lightbox";
 import { Button } from "@/components/ui/button";
 import { DateField, localTodayValue } from "@/components/ui/date-field";
-import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { useFormat } from "@/i18n/use-format";
 import { dateOnly } from "@/lib/datetime";
 import { extractMediaMetadata } from "@/lib/media-metadata";
+import { extractVideoPoster, generateImageThumbnail, yieldToMain } from "@/lib/media-thumbnail";
 import {
   DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   LOCATION_SYNC_WINDOW_OPTIONS,
@@ -56,12 +64,22 @@ import {
   MOMENT_BATCH_CHUNK_SIZE,
   VIDEO_TYPES,
   type ImageType,
+  type ThumbImageType,
   type VideoType,
 } from "@/lib/upload-limits";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC, useTRPCClient } from "@/trpc/client";
 import { useLocationSharing } from "./location-context";
-import { EmptyRow, LoadingRow, LoadMore, Section } from "./memories/section";
+import { buildStoryChapters } from "./memories/editorial-layout";
+import {
+  CompactPhotoGrid,
+  EditorialSkeleton,
+  InfiniteScrollSentinel,
+  MissingMetaGrid,
+  StoryChapterList,
+} from "./memories/moment-gallery";
+import { EmptyRow } from "./memories/section";
+import { useThumbnailBackfill } from "./memories/use-thumbnail-backfill";
 import { usePartnerName, useSpace } from "./space-context";
 import { UpgradeHint } from "./upgrade-hint";
 
@@ -76,7 +94,7 @@ type MapMomentPoint = inferRouterOutputs<AppRouter>["moment"]["mapPoints"][numbe
 type EditableMoment = MapMomentPoint;
 type LocationSuggestionItem =
   inferRouterOutputs<AppRouter>["moment"]["locationSuggestions"]["suggestions"][number];
-type ViewMode = "gallery" | "map" | "missingMeta";
+type ViewMode = "story" | "grid" | "map" | "missingMeta";
 type SortMode = "takenAt" | "createdAt";
 
 function ymdToValue(stored: Date | string) {
@@ -90,37 +108,6 @@ function formatVideoDuration(sec: number) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/**
- * 원본 비율을 자연스럽게 유지하되 지나치게 길거나 납작한 비율은 [9/16, 16/9] 안으로 고정.
- * width/height가 없는 기존 데이터는 기본 1:1(또는 영상은 4:5)로 두고 로드 시 자연 비율을 반영한다.
- */
-function clampedHeightRatio(m: Pick<Moment, "width" | "height" | "mediaKind">) {
-  if (m.width && m.height && m.width > 0 && m.height > 0) {
-    const hOverW = m.height / m.width;
-    return Math.min(16 / 9, Math.max(9 / 16, hOverW));
-  }
-  return m.mediaKind === "video" ? 1.25 : 1;
-}
-
-/** 시간순을 해치지 않으면서 두 열의 높이를 균형 있게 채우는 2열 Masonry 분배. */
-function splitIntoTwoColumns(items: Moment[]): [Moment[], Moment[]] {
-  const left: Moment[] = [];
-  const right: Moment[] = [];
-  let leftH = 0;
-  let rightH = 0;
-  for (const item of items) {
-    const h = clampedHeightRatio(item);
-    if (leftH <= rightH) {
-      left.push(item);
-      leftH += h;
-    } else {
-      right.push(item);
-      rightH += h;
-    }
-  }
-  return [left, right];
-}
-
 export function MomentFeed() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -130,7 +117,8 @@ export function MomentFeed() {
   const tc = useTranslations("common");
   const fmt = useFormat();
 
-  const [view, setView] = useState<ViewMode>("gallery");
+  const [addOpen, setAddOpen] = useState(false);
+  const [view, setView] = useState<ViewMode>("story");
   const [sort, setSort] = useState<SortMode>("takenAt");
   const [lightboxState, setLightboxState] = useState<{
     items: EditableMoment[];
@@ -143,25 +131,46 @@ export function MomentFeed() {
   const [excludedSuggestionIds, setExcludedSuggestionIds] = useState<Set<string>>(() => new Set());
 
   const filter = view === "missingMeta" ? "missingMeta" : "all";
-  const listQuery = useInfiniteQuery(
-    trpc.moment.list.infiniteQueryOptions(
+  const listQuery = useInfiniteQuery({
+    ...trpc.moment.list.infiniteQueryOptions(
       { limit: 20, sort, filter },
       { getNextPageParam: (last) => last.nextCursor },
     ),
-  );
+    staleTime: 5 * 60_000,
+  });
   const mapQuery = useQuery({
     ...trpc.moment.mapPoints.queryOptions(),
     enabled: view === "map",
+    staleTime: 5 * 60_000,
   });
   const suggestionsQuery = useQuery({
     ...trpc.moment.locationSuggestions.queryOptions({ windowMinutes: syncWindow }),
     enabled: view === "missingMeta" || editing !== null,
   });
 
-  function invalidateMoments() {
+  const invalidateMoments = useCallback(() => {
     void queryClient.invalidateQueries(trpc.moment.pathFilter());
     void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
-  }
+  }, [queryClient, trpc]);
+
+  const handleThumbBackfilled = useCallback(
+    (id: string, thumbUrl: string) => {
+      queryClient.setQueriesData<{ pages: Array<{ moments: Moment[] }> }>(
+        trpc.moment.pathFilter(),
+        (old) => {
+          if (!old || !Array.isArray(old.pages)) return old;
+          return {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              moments: page.moments.map((m) => (m.id === id ? { ...m, thumbUrl } : m)),
+            })),
+          };
+        },
+      );
+    },
+    [queryClient, trpc],
+  );
 
   const deleteMutation = useMutation(
     trpc.moment.delete.mutationOptions({
@@ -192,6 +201,17 @@ export function MomentFeed() {
   );
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
   const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
+  const locatedCount = useMemo(
+    () => moments.filter((m) => m.lat !== null && m.lng !== null).length,
+    [moments],
+  );
+
+  useThumbnailBackfill({
+    moments,
+    enabled: view === "story" || view === "grid",
+    onBackfilled: handleThumbBackfilled,
+  });
+
   const suggestions = useMemo(
     () => suggestionsQuery.data?.suggestions ?? [],
     [suggestionsQuery.data?.suggestions],
@@ -266,32 +286,22 @@ export function MomentFeed() {
     }
   }
 
-  // 촬영일순일 때는 연·월별로 묶어 타임라인처럼 읽히게 한다.
-  const groups = useMemo(() => {
-    if (sort !== "takenAt") {
-      return moments.length > 0
-        ? [{ key: "all", label: null as string | null, items: moments }]
-        : [];
-    }
-    const map = new Map<string, { key: string; label: string; items: Moment[] }>();
-    for (const m of moments) {
-      const ymd = dateOnly(m.takenAt ?? m.createdAt);
-      const key = `${ymd.y}-${String(ymd.m).padStart(2, "0")}`;
-      let group = map.get(key);
-      if (!group) {
-        group = { key, label: fmt.yearMonth(ymd.y, ymd.m), items: [] };
-        map.set(key, group);
-      }
-      group.items.push(m);
-    }
-    return [...map.values()];
-  }, [moments, sort, fmt]);
+  const chapters = useMemo(
+    () =>
+      buildStoryChapters(moments, {
+        sort,
+        formatYearMonth: (y, m) => fmt.yearMonth(y, m),
+        formatPlacesMore: (first, rest) => t("chapterPlacesMore", { first, rest }),
+      }),
+    [moments, sort, fmt, t],
+  );
 
   const lightboxItems = useMemo<LightboxItem[]>(() => {
     if (!lightboxState) return [];
     return lightboxState.items.map((m) => ({
       id: m.id,
       url: m.mediaUrl,
+      thumbUrl: m.thumbUrl,
       kind: m.mediaKind,
       caption: m.caption,
       uploaderLabel: m.uploaderId === currentUserId ? tc("me") : partnerName,
@@ -305,79 +315,85 @@ export function MomentFeed() {
     }));
   }, [lightboxState, currentUserId, tc, partnerName]);
 
-  function openGalleryLightbox(momentId: string) {
-    const idx = moments.findIndex((m) => m.id === momentId);
-    if (idx >= 0) setLightboxState({ items: moments, index: idx });
-  }
+  const openGalleryLightbox = useCallback(
+    (momentId: string) => {
+      const idx = moments.findIndex((m) => m.id === momentId);
+      if (idx >= 0) setLightboxState({ items: moments, index: idx });
+    },
+    [moments],
+  );
 
-  function openMapLightbox(momentId: string) {
-    const pts = mapQuery.data ?? [];
-    const idx = pts.findIndex((m) => m.id === momentId);
-    if (idx >= 0) setLightboxState({ items: pts, index: idx });
-  }
+  const openMapLightbox = useCallback(
+    (momentId: string, scopedItems?: EditableMoment[]) => {
+      const source = scopedItems && scopedItems.length > 0 ? scopedItems : (mapQuery.data ?? []);
+      const idx = source.findIndex((m) => m.id === momentId);
+      if (idx >= 0) setLightboxState({ items: source, index: idx });
+    },
+    [mapQuery.data],
+  );
+
+  const handleEditMoment = useCallback((m: EditableMoment) => {
+    setEditing(m);
+  }, []);
+
+  const handleDeleteMoment = useCallback(
+    (id: string) => {
+      deleteMutation.mutate({ id });
+    },
+    [deleteMutation],
+  );
 
   return (
-    <Section
-      title={t("title")}
-      addTitle={t("addTitle")}
-      renderAdd={(close) => <MomentForm onDone={close} onCreated={invalidateMoments} />}
-    >
-      {/* 보기/필터 + 정렬 컨트롤 바 */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="tablist"
-          aria-label={t("viewMode")}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "gallery"}
-            onClick={() => setView("gallery")}
-            className={cn(
-              "duration-fast ease-standard rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-              view === "gallery"
-                ? "bg-primary text-primary-foreground font-semibold"
-                : "bg-muted text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {t("viewGallery")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "map"}
-            onClick={() => setView("map")}
-            className={cn(
-              "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-              view === "map"
-                ? "bg-primary text-primary-foreground font-semibold"
-                : "bg-muted text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <MapIcon className="size-3.5" />
-            {t("viewMap")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "missingMeta"}
-            onClick={() => setView("missingMeta")}
-            className={cn(
-              "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-              view === "missingMeta"
-                ? "bg-primary text-primary-foreground font-semibold"
-                : "bg-muted text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <AlertCircle className="size-3.5" />
-            {missingMetaCount > 0
-              ? t("viewMissingCount", { count: missingMetaCount })
-              : t("viewMissing")}
-          </button>
+    <section className="mt-0">
+      {/* 히어로 헤더 */}
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-foreground text-lg font-bold tracking-tight">{t("title")}</h2>
+          {moments.length > 0 && view !== "missingMeta" && (
+            <p className="text-muted-foreground text-xs">
+              {locatedCount > 0
+                ? t("summaryCounts", { count: moments.length, places: locatedCount })
+                : t("summaryCountOnly", { count: moments.length })}
+            </p>
+          )}
         </div>
 
-        {view !== "map" && (
+        <Drawer open={addOpen} onOpenChange={setAddOpen}>
+          <DrawerTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              aria-label={t("addTitle")}
+              className="shrink-0 rounded-full px-3.5 font-semibold"
+            >
+              <Plus className="size-4" />
+              {t("addShort")}
+            </Button>
+          </DrawerTrigger>
+          <DrawerContent>
+            <div className="overflow-y-auto">
+              <DrawerHeader className="pb-4">
+                <DrawerTitle>{t("addTitle")}</DrawerTitle>
+              </DrawerHeader>
+              <MomentForm onDone={() => setAddOpen(false)} onCreated={invalidateMoments} />
+            </div>
+          </DrawerContent>
+        </Drawer>
+      </div>
+
+      {/* 보기 모드 3-탭 + 정렬 */}
+      {view === "missingMeta" ? (
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => setView("story")}
+            className="text-muted-foreground -ml-2"
+          >
+            <ChevronLeft className="size-4" />
+            {t("backToGallery")}
+          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -388,8 +404,90 @@ export function MomentFeed() {
             <ArrowUpDown className="size-3.5" />
             {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
           </Button>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="tablist"
+            aria-label={t("viewMode")}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "story"}
+              onClick={() => setView("story")}
+              className={cn(
+                "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                view === "story"
+                  ? "bg-primary text-primary-foreground font-semibold"
+                  : "bg-muted text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <LayoutTemplate className="size-3.5" />
+              {t("viewStory")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "grid"}
+              onClick={() => setView("grid")}
+              className={cn(
+                "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                view === "grid"
+                  ? "bg-primary text-primary-foreground font-semibold"
+                  : "bg-muted text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Grid3X3 className="size-3.5" />
+              {t("viewGrid")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "map"}
+              onClick={() => setView("map")}
+              className={cn(
+                "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                view === "map"
+                  ? "bg-primary text-primary-foreground font-semibold"
+                  : "bg-muted text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <MapIcon className="size-3.5" />
+              {t("viewMap")}
+            </button>
+          </div>
+
+          {view !== "map" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-muted-foreground"
+              onClick={() => setSort((prev) => (prev === "takenAt" ? "createdAt" : "takenAt"))}
+            >
+              <ArrowUpDown className="size-3.5" />
+              {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* 조건부 조용한 1줄 정리 배너 */}
+      {missingMetaCount > 0 && view !== "missingMeta" && view !== "map" && (
+        <button
+          type="button"
+          onClick={() => setView("missingMeta")}
+          className="bg-muted/70 hover:bg-muted duration-fast ease-standard mb-4 flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs transition-colors"
+        >
+          <span className="text-foreground flex min-w-0 items-center gap-2 font-medium">
+            <AlertCircle className="text-dusk-ink size-4 shrink-0" />
+            <span className="truncate">{t("missingBanner", { count: missingMetaCount })}</span>
+          </span>
+          <ChevronRight className="text-muted-foreground size-4 shrink-0" />
+        </button>
+      )}
 
       {view === "missingMeta" && unscannedMissingCount > 0 && (
         <div className="bg-muted/60 mb-3 flex flex-col items-start gap-2 rounded-lg p-3">
@@ -495,7 +593,7 @@ export function MomentFeed() {
                           className="accent-primary size-4 shrink-0"
                         />
                         <div className="flex shrink-0 items-center gap-1">
-                          {s.momentKind === "video" ? (
+                          {s.momentKind === "video" && !s.momentThumbUrl ? (
                             <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
                               <Film className="size-4" />
                             </span>
@@ -508,7 +606,7 @@ export function MomentFeed() {
                             />
                           )}
                           <ArrowRight className="text-muted-foreground size-3 shrink-0" />
-                          {s.anchorKind === "video" ? (
+                          {s.anchorKind === "video" && !s.anchorThumbUrl ? (
                             <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
                               <Film className="size-4" />
                             </span>
@@ -561,9 +659,9 @@ export function MomentFeed() {
 
       {view === "map" ? (
         mapQuery.isPending ? (
-          <LoadingRow />
+          <EditorialSkeleton />
         ) : (mapQuery.data?.length ?? 0) === 0 ? (
-          <div className="bg-muted/60 flex flex-col items-start gap-2 rounded-lg p-4">
+          <div className="bg-muted/60 flex flex-col items-start gap-2 rounded-2xl p-4">
             <p className="text-muted-foreground text-sm">{t("mapEmpty")}</p>
             {missingMetaCount > 0 && (
               <Button
@@ -581,52 +679,32 @@ export function MomentFeed() {
           <MomentMap points={mapQuery.data ?? []} onOpenMoment={openMapLightbox} />
         )
       ) : listQuery.isPending ? (
-        <LoadingRow />
+        <EditorialSkeleton />
       ) : moments.length === 0 ? (
         <EmptyRow>{view === "missingMeta" ? t("missingEmpty") : t("empty")}</EmptyRow>
       ) : (
         <div className="flex flex-col gap-5">
-          {groups.map((group) => {
-            const [leftCol, rightCol] = splitIntoTwoColumns(group.items);
-            return (
-              <div key={group.key} className="flex flex-col gap-2">
-                {group.label && (
-                  <h3 className="text-muted-foreground text-xs font-semibold tracking-wide">
-                    {group.label}
-                  </h3>
-                )}
-                <div className="grid grid-cols-2 items-start gap-2">
-                  <div className="flex flex-col gap-2">
-                    {leftCol.map((m) => (
-                      <MomentTile
-                        key={m.id}
-                        moment={m}
-                        mine={m.uploaderId === currentUserId}
-                        highlightMissing={view === "missingMeta"}
-                        onOpen={() => openGalleryLightbox(m.id)}
-                        onEdit={() => setEditing(m)}
-                        onDelete={(id) => deleteMutation.mutate({ id })}
-                      />
-                    ))}
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    {rightCol.map((m) => (
-                      <MomentTile
-                        key={m.id}
-                        moment={m}
-                        mine={m.uploaderId === currentUserId}
-                        highlightMissing={view === "missingMeta"}
-                        onOpen={() => openGalleryLightbox(m.id)}
-                        onEdit={() => setEditing(m)}
-                        onDelete={(id) => deleteMutation.mutate({ id })}
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          <LoadMore
+          {view === "story" ? (
+            <StoryChapterList
+              chapters={chapters}
+              currentUserId={currentUserId}
+              meLabel={tc("me")}
+              partnerName={partnerName}
+              onOpen={openGalleryLightbox}
+            />
+          ) : view === "grid" ? (
+            <CompactPhotoGrid moments={moments} onOpen={openGalleryLightbox} />
+          ) : (
+            <MissingMetaGrid
+              moments={moments}
+              currentUserId={currentUserId}
+              onOpen={openGalleryLightbox}
+              onEdit={handleEditMoment}
+              onDelete={handleDeleteMoment}
+            />
+          )}
+
+          <InfiniteScrollSentinel
             hasMore={listQuery.hasNextPage}
             loading={listQuery.isFetchingNextPage}
             onLoad={() => void listQuery.fetchNextPage()}
@@ -670,166 +748,7 @@ export function MomentFeed() {
           </div>
         </DrawerContent>
       </Drawer>
-    </Section>
-  );
-}
-
-function MomentTile({
-  moment,
-  mine,
-  highlightMissing,
-  onOpen,
-  onEdit,
-  onDelete,
-}: {
-  moment: Moment;
-  mine: boolean;
-  highlightMissing: boolean;
-  onOpen: () => void;
-  onEdit: () => void;
-  onDelete: (id: string) => void;
-}) {
-  const t = useTranslations("moments");
-  const fmt = useFormat();
-  // 기존에 width/height가 저장되지 않은 미디어는 브라우저 로드 시 자연 비율을 감지해 잘림을 줄인다.
-  const [detectedRatio, setDetectedRatio] = useState<number | null>(null);
-  const ratio = detectedRatio ?? clampedHeightRatio(moment);
-  const missingDate = moment.takenAt === null;
-  const missingLocation = moment.lat === null || moment.lng === null;
-  const hasMissing = missingDate || missingLocation;
-
-  return (
-    <figure className="group bg-muted relative overflow-hidden rounded-lg after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/10">
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-label={moment.caption ?? t("viewOriginal")}
-        className="relative block w-full overflow-hidden text-left"
-        style={{ aspectRatio: `1 / ${ratio}` }}
-      >
-        {moment.mediaKind === "video" ? (
-          <>
-            <video
-              src={moment.mediaUrl}
-              aria-label={moment.caption ?? t("videoLabel")}
-              muted
-              playsInline
-              preload="metadata"
-              onLoadedMetadata={(e) => {
-                if (moment.width && moment.height) return;
-                const v = e.currentTarget;
-                if (v.videoWidth > 0 && v.videoHeight > 0) {
-                  setDetectedRatio(
-                    Math.min(16 / 9, Math.max(9 / 16, v.videoHeight / v.videoWidth)),
-                  );
-                }
-              }}
-              className="pointer-events-none size-full bg-zinc-900 object-cover"
-            />
-            <span
-              aria-hidden
-              className="absolute inset-0 grid place-items-center bg-zinc-900/20 text-zinc-50"
-            >
-              <span className="grid size-10 place-items-center rounded-full bg-zinc-900/65">
-                <Play className="ml-0.5 size-4 fill-current" />
-              </span>
-            </span>
-            {moment.durationSec != null && moment.durationSec > 0 && (
-              <span className="absolute right-2 bottom-2 rounded-md bg-zinc-900/70 px-1.5 py-0.5 text-[11px] font-medium text-zinc-50 tabular-nums">
-                {formatVideoDuration(moment.durationSec)}
-              </span>
-            )}
-          </>
-        ) : (
-          <Image
-            src={moment.mediaUrl}
-            alt={moment.caption ?? t("altDefault")}
-            width={400}
-            height={Math.round(400 * ratio)}
-            unoptimized
-            onLoad={(e) => {
-              if (moment.width && moment.height) return;
-              const img = e.currentTarget;
-              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                setDetectedRatio(
-                  Math.min(16 / 9, Math.max(9 / 16, img.naturalHeight / img.naturalWidth)),
-                );
-              }
-            }}
-            className="size-full object-cover"
-          />
-        )}
-
-        {(moment.caption || moment.placeName) && !highlightMissing && (
-          <figcaption className="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-zinc-900/70 to-transparent px-2.5 pt-8 pb-2 text-xs text-zinc-50">
-            {moment.caption && <p className="truncate font-medium">{moment.caption}</p>}
-            {moment.placeName && (
-              <p className="flex items-center gap-0.5 truncate text-[11px] text-zinc-200">
-                <MapPin className="size-3 shrink-0" />
-                {moment.placeName}
-              </p>
-            )}
-          </figcaption>
-        )}
-      </button>
-
-      {/* 메타데이터 누락 표시 (날짜 또는 위치 비어 있음) */}
-      {hasMissing && (
-        <button
-          type="button"
-          onClick={onEdit}
-          aria-label={t("editMeta")}
-          className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-900/65 px-2 py-1 text-[11px] font-medium text-zinc-50"
-        >
-          {missingDate && <Calendar className="size-3" />}
-          {missingLocation && <MapPin className="size-3" />}
-          {highlightMissing && <span>{t("addInfo")}</span>}
-        </button>
-      )}
-
-      {/* 호버/포커스 보조 버튼 */}
-      <div className="duration-fast ease-standard absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="bg-background/85"
-          aria-label={t("editMeta")}
-          onClick={onEdit}
-        >
-          <Pencil className="size-3.5" />
-        </Button>
-        {mine && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="bg-background/85"
-            aria-label={t("delete")}
-            onClick={() => onDelete(moment.id)}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        )}
-      </div>
-
-      {highlightMissing && (
-        <div className="bg-background/95 flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
-          <span className="text-muted-foreground truncate">
-            {moment.takenAt
-              ? fmt.ymd(dateOnly(moment.takenAt), { year: true })
-              : t("missingDateBadge")}
-            {" · "}
-            {moment.lat !== null
-              ? (moment.placeName ?? t("hasLocation"))
-              : t("missingLocationBadge")}
-          </span>
-          <Button type="button" variant="ghost" size="xs" onClick={onEdit}>
-            {t("editShort")}
-          </Button>
-        </div>
-      )}
-    </figure>
+    </section>
   );
 }
 
@@ -841,6 +760,8 @@ type MomentQueueItem = {
   kind: "image" | "video";
   contentType: ImageType | VideoType;
   previewUrl: string | null;
+  thumbBlob: Blob | null;
+  thumbContentType: ThumbImageType | null;
   fileHash: string | null;
   reusableFromChat: boolean;
   takenAt: Date | null;
@@ -853,7 +774,7 @@ type MomentQueueItem = {
   error?: string;
 };
 
-// presigned PUT 패턴 + 최대 30개 다중 선택 + 순차 SHA-256 중복 방지 + EXIF/MP4 자동 추출 폼.
+// presigned PUT 패턴 + 최대 90개 다중 선택 + 순차 SHA-256 중복 방지 + 640px 썸네일 동반 생성 폼.
 function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () => void }) {
   const trpc = useTRPC();
   const trpcClient = useTRPCClient();
@@ -894,10 +815,8 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     };
   }, []);
 
-  function trackPreviewUrl(file: File, kind: "image" | "video"): string | null {
-    // 다중 선택 시 30개 <video> 디코더 부하를 막기 위해 이미지만 썸네일 URL을 만든다.
-    if (kind === "video") return null;
-    const url = URL.createObjectURL(file);
+  function trackObjectUrl(blob: Blob): string {
+    const url = URL.createObjectURL(blob);
     objectUrlsRef.current.add(url);
     return url;
   }
@@ -965,43 +884,55 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       const prepared: Array<Omit<MomentQueueItem, "status" | "reusableFromChat">> = [];
       let intraDupCount = 0;
 
-      // 모바일 메모리 피크를 단일 파일로 묶기 위해 SHA-256과 EXIF/MP4 추출을 순차 실행하고,
-      // 썸네일 ObjectURL은 앞 MAX_MOMENT_PREVIEW_THUMBS(24)개까지만 생성한다.
+      // 모바일 메모리 피크를 1장 분량으로 묶기 위해 SHA-256·메타·640px 썸네일을 순차 생성하고
+      // 미리보기에는 원본 대신 640px 썸네일 Blob URL을 재사용해 RAM 점유를 ~97% 절감한다.
       for (let i = 0; i < validEntries.length; i++) {
         const entry = validEntries[i]!;
         const fileHash = await computeFileSha256(entry.file);
         setPreparingProgress({ done: i + 1, total: validEntries.length });
         if (fileHash && existingHashes.has(fileHash)) {
           intraDupCount++;
+          await yieldToMain();
           continue;
         }
         if (fileHash) existingHashes.add(fileHash);
+
         const meta = await extractMediaMetadata(entry.file);
         const slotIndex = items.length + prepared.length;
         const canPreview = slotIndex < MAX_MOMENT_PREVIEW_THUMBS;
-        const previewUrl = !canPreview
-          ? null
-          : entry.kind === "image" || (items.length === 0 && validEntries.length === 1)
-            ? (() => {
-                const u = URL.createObjectURL(entry.file);
-                objectUrlsRef.current.add(u);
-                return u;
-              })()
-            : trackPreviewUrl(entry.file, entry.kind);
+
+        const thumb =
+          entry.kind === "image"
+            ? await generateImageThumbnail(entry.file)
+            : await extractVideoPoster(entry.file);
+
+        let previewUrl: string | null = null;
+        if (canPreview) {
+          if (thumb) {
+            previewUrl = trackObjectUrl(thumb.blob);
+          } else if (entry.kind === "image" || (items.length === 0 && validEntries.length === 1)) {
+            previewUrl = trackObjectUrl(entry.file);
+          }
+        }
+
         prepared.push({
           id: `${Date.now()}-${i}-${entry.file.name}`,
           file: entry.file,
           kind: entry.kind,
           contentType: entry.contentType,
           previewUrl,
+          thumbBlob: thumb?.blob ?? null,
+          thumbContentType: thumb?.contentType ?? null,
           fileHash,
           takenAt: meta.takenAt,
           lat: meta.lat,
           lng: meta.lng,
-          width: meta.width,
-          height: meta.height,
+          width: meta.width ?? thumb?.width ?? null,
+          height: meta.height ?? thumb?.height ?? null,
           durationSec: meta.durationSec,
         });
+
+        await yieldToMain();
       }
 
       if (intraDupCount > 0) {
@@ -1036,7 +967,6 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
       const merged = [...items, ...nextItems];
       setItems(merged);
 
-      // 단일 파일 선택 시 기존 폼 UX와 동일하게 EXIF 날짜·좌표를 입력 칸에 채워 준다.
       if (merged.length === 1) {
         const only = merged[0]!;
         if (only.takenAt) {
@@ -1095,15 +1025,6 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         onChunkStart: (chunkIdx, totalChunks) => {
           setActiveChunk({ current: chunkIdx + 1, total: totalChunks });
         },
-        onChunkComplete: (
-          _chunkIdx: number,
-          totalChunks: number,
-          chunkResults: ReadonlyArray<{ ok: boolean }>,
-        ) => {
-          if (totalChunks > 1 && chunkResults.some((r) => r.ok)) {
-            onCreated();
-          }
-        },
         onStatus: (idx, phase, err) => {
           const id = targets[idx]!.id;
           setItems((prev) =>
@@ -1125,18 +1046,40 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         },
         upload: async (item) => {
           if (item.reusableFromChat && item.fileHash) {
-            return { shared: true as const, fileHash: item.fileHash };
+            return { shared: true as const, fileHash: item.fileHash, thumbKey: undefined };
           }
-          const { uploadUrl, key } = await createUploadUrlMutation.mutateAsync({
-            contentType: item.contentType,
-            size: item.file.size,
-            fileHash: item.fileHash ?? undefined,
-          });
-          await putToPresignedUrl(uploadUrl, item.file, item.file.type);
-          return { shared: false as const, key, fileHash: item.fileHash };
+          const thumbMeta =
+            item.thumbBlob && item.thumbContentType
+              ? { contentType: item.thumbContentType, size: item.thumbBlob.size }
+              : undefined;
+          const { uploadUrl, key, thumbUploadUrl, thumbKey } =
+            await createUploadUrlMutation.mutateAsync({
+              contentType: item.contentType,
+              size: item.file.size,
+              fileHash: item.fileHash ?? undefined,
+              thumb: thumbMeta,
+            });
+          const putOriginal = putToPresignedUrl(uploadUrl, item.file, item.file.type);
+          let uploadedThumbKey: string | undefined;
+          if (thumbUploadUrl && thumbKey && item.thumbBlob && item.thumbContentType) {
+            const [, thumbOk] = await Promise.all([
+              putOriginal,
+              putToPresignedUrl(thumbUploadUrl, item.thumbBlob, item.thumbContentType)
+                .then(() => true)
+                .catch(() => false),
+            ]);
+            if (thumbOk) uploadedThumbKey = thumbKey;
+          } else {
+            await putOriginal;
+          }
+          return {
+            shared: false as const,
+            key,
+            thumbKey: uploadedThumbKey,
+            fileHash: item.fileHash,
+          };
         },
         register: async (item, uploaded) => {
-          // 단일 파일일 때는 사용자가 바꾼 값을 우선하고, 다중 파일일 때는 파일 자체 EXIF를 우선 보존한다.
           const isSingle = items.length === 1;
           const resolvedTakenAt = isSingle
             ? fallbackTakenAt
@@ -1180,6 +1123,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
 
           return createMutation.mutateAsync({
             key: uploaded.key,
+            thumbKey: uploaded.thumbKey,
             fileHash: uploaded.fileHash ?? undefined,
             ...metaPayload,
           });
@@ -1295,15 +1239,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
           )}
           {singleItem ? (
             <div className="bg-muted relative flex max-h-56 justify-center overflow-hidden rounded-lg">
-              {singleItem.kind === "video" && singleItem.previewUrl ? (
-                <video
-                  src={singleItem.previewUrl}
-                  muted
-                  playsInline
-                  controls
-                  className="max-h-56 w-auto object-contain"
-                />
-              ) : singleItem.previewUrl ? (
+              {singleItem.previewUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={singleItem.previewUrl}
@@ -1653,7 +1589,6 @@ function MomentEditForm({
       className="flex flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault();
-        // 날짜를 바꾸지 않았으면 원본 EXIF의 시·분·초(takenAt)를 그대로 보존한다.
         const resolvedTakenAt =
           takenDate === initialTakenDate
             ? moment.takenAt

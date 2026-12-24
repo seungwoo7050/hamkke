@@ -39,7 +39,10 @@ export function useThumbnailBackfill({
   const runningRef = useRef(false);
   const completedInSessionRef = useRef(0);
   const onBackfilledRef = useRef(onBackfilled);
-  onBackfilledRef.current = onBackfilled;
+
+  useEffect(() => {
+    onBackfilledRef.current = onBackfilled;
+  }, [onBackfilled]);
 
   useEffect(() => {
     if (!enabled) return;

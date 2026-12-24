@@ -1,0 +1,583 @@
+"use client";
+
+import { memo, useEffect, useRef } from "react";
+import type { inferRouterOutputs } from "@trpc/server";
+import { Calendar, Film, MapPin, Pencil, Play, Trash2 } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { useFormat } from "@/i18n/use-format";
+import { dateOnly } from "@/lib/datetime";
+import type { AppRouter } from "@/server/trpc/routers/_app";
+import { clampedHeightRatio, type EditorialBlock, type StoryChapter } from "./editorial-layout";
+import { LoadMore } from "./section";
+import { useViewportWindow } from "./use-viewport-window";
+
+export type GalleryMoment = inferRouterOutputs<AppRouter>["moment"]["list"]["moments"][number];
+
+function formatVideoDuration(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function ProgressivePhoto({
+  moment,
+  alt,
+  priority = false,
+  featurePlayBadge = false,
+  showDuration = true,
+}: {
+  moment: GalleryMoment;
+  alt: string;
+  priority?: boolean;
+  featurePlayBadge?: boolean;
+  showDuration?: boolean;
+}) {
+  const t = useTranslations("moments");
+  const thumbSrc = moment.thumbUrl ?? (moment.mediaKind === "image" ? moment.mediaUrl : null);
+
+  return (
+    <>
+      {thumbSrc ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={thumbSrc}
+          alt={alt}
+          decoding="async"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : undefined}
+          className="size-full object-cover"
+        />
+      ) : (
+        <div
+          aria-label={moment.caption ?? t("videoLabel")}
+          className="grid size-full place-items-center bg-zinc-900 text-zinc-50"
+        >
+          <Film className="size-6 opacity-80" />
+        </div>
+      )}
+
+      {moment.mediaKind === "video" && (
+        <>
+          {featurePlayBadge && (
+            <span
+              aria-hidden
+              className="absolute bottom-3 left-3 grid size-9 place-items-center rounded-full bg-zinc-900/60 text-zinc-50 backdrop-blur-md"
+            >
+              <Play className="ml-0.5 size-4 fill-current" />
+            </span>
+          )}
+          {showDuration && (
+            <span
+              aria-hidden
+              className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-zinc-900/60 px-2 py-0.5 text-[11px] font-medium text-zinc-50 tabular-nums backdrop-blur-md"
+            >
+              <Play className="size-2.5 fill-current" />
+              {moment.durationSec != null && moment.durationSec > 0
+                ? formatVideoDuration(moment.durationSec)
+                : t("videoLabel")}
+            </span>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+const FeatureCard = memo(function FeatureCard({
+  moment,
+  ratio,
+  priority,
+  uploaderLabel,
+  onOpen,
+}: {
+  moment: GalleryMoment;
+  ratio: number;
+  priority: boolean;
+  uploaderLabel: string;
+  onOpen: (id: string) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const caption = moment.caption?.trim() || null;
+  const place = moment.placeName?.trim() || null;
+  const dateSource = moment.takenAt ?? moment.createdAt;
+  const showFooter = Boolean(caption || place);
+
+  return (
+    <figure className="border-border/70 bg-background shadow-soft overflow-hidden rounded-2xl border">
+      <button
+        type="button"
+        onClick={() => onOpen(moment.id)}
+        aria-label={caption ?? t("viewOriginal")}
+        className="bg-muted relative block w-full overflow-hidden text-left"
+        style={{ aspectRatio: `1 / ${ratio}` }}
+      >
+        <ProgressivePhoto
+          moment={moment}
+          alt={caption ?? t("altDefault")}
+          priority={priority}
+          featurePlayBadge
+        />
+      </button>
+
+      {showFooter && (
+        <figcaption className="px-3.5 py-2.5">
+          {caption && (
+            <p className="font-handwritten text-foreground text-lg leading-snug">{caption}</p>
+          )}
+          <div
+            className={cn(
+              "text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]",
+              caption && "mt-1",
+            )}
+          >
+            <span>{fmt.ymd(dateOnly(dateSource), { year: true })}</span>
+            {place && (
+              <span className="inline-flex min-w-0 items-center gap-0.5">
+                <MapPin className="text-dusk-ink size-3 shrink-0" />
+                <span className="truncate">{place}</span>
+              </span>
+            )}
+            <span className="opacity-80">· {uploaderLabel}</span>
+          </div>
+        </figcaption>
+      )}
+    </figure>
+  );
+});
+
+const CleanMediaCell = memo(function CleanMediaCell({
+  moment,
+  className,
+  style,
+  priority = false,
+  onOpen,
+}: {
+  moment: GalleryMoment;
+  className?: string;
+  style?: React.CSSProperties;
+  priority?: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const t = useTranslations("moments");
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(moment.id)}
+      aria-label={moment.caption ?? t("viewOriginal")}
+      style={style}
+      className={cn(
+        "bg-muted relative block w-full overflow-hidden rounded-xl text-left ring-1 ring-black/6 ring-inset dark:ring-white/10",
+        className,
+      )}
+    >
+      <ProgressivePhoto
+        moment={moment}
+        alt={moment.caption ?? t("altDefault")}
+        priority={priority}
+      />
+    </button>
+  );
+});
+
+const EditorialBlockView = memo(function EditorialBlockView({
+  block,
+  isFirstBlockOfFeed,
+  currentUserId,
+  meLabel,
+  partnerName,
+  onOpen,
+}: {
+  block: EditorialBlock<GalleryMoment>;
+  isFirstBlockOfFeed: boolean;
+  currentUserId: string;
+  meLabel: string;
+  partnerName: string;
+  onOpen: (id: string) => void;
+}) {
+  const { ref, visible, lockedHeight } = useViewportWindow(block.estimatedHeightPx);
+
+  return (
+    <div
+      ref={ref}
+      style={{
+        contentVisibility: "auto",
+        containIntrinsicBlockSize: `auto ${block.estimatedHeightPx}px`,
+        minHeight: visible ? undefined : `${lockedHeight}px`,
+      }}
+      className="flex flex-col gap-2"
+    >
+      {visible &&
+        block.rows.map((row, rowIdx) => {
+          const isLead = isFirstBlockOfFeed && rowIdx === 0;
+          if (row.kind === "feature") {
+            const uploaderLabel = row.item.uploaderId === currentUserId ? meLabel : partnerName;
+            return (
+              <FeatureCard
+                key={row.item.id}
+                moment={row.item}
+                ratio={row.ratio}
+                priority={isLead}
+                uploaderLabel={uploaderLabel}
+                onOpen={onOpen}
+              />
+            );
+          }
+
+          if (row.kind === "trio") {
+            const [lead, second, third] = row.items;
+            return (
+              <div
+                key={`${lead.id}-${second.id}-${third.id}`}
+                className="grid grid-cols-12 items-stretch gap-1.5"
+              >
+                <div className={cn("col-span-7 flex", row.flip && "order-2")}>
+                  <CleanMediaCell
+                    moment={lead}
+                    priority={isLead}
+                    className="h-full min-h-[210px]"
+                    onOpen={onOpen}
+                  />
+                </div>
+                <div className={cn("col-span-5 flex flex-col gap-1.5", row.flip && "order-1")}>
+                  <CleanMediaCell
+                    moment={second}
+                    priority={isLead}
+                    className="aspect-square"
+                    onOpen={onOpen}
+                  />
+                  <CleanMediaCell moment={third} className="aspect-square" onOpen={onOpen} />
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={`${row.items[0].id}-${row.items[1].id}`}
+              className="grid grid-cols-2 items-start gap-1.5"
+            >
+              {row.items.map((item) => {
+                const cap = item.caption?.trim();
+                return (
+                  <div key={item.id} className="min-w-0">
+                    <CleanMediaCell
+                      moment={item}
+                      priority={isLead}
+                      style={{ aspectRatio: `1 / ${row.ratio}` }}
+                      onOpen={onOpen}
+                    />
+                    {cap && (
+                      <p className="text-muted-foreground mt-1 truncate px-0.5 text-[11px]">
+                        {cap}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+    </div>
+  );
+});
+
+export function StoryChapterList({
+  chapters,
+  currentUserId,
+  meLabel,
+  partnerName,
+  onOpen,
+}: {
+  chapters: StoryChapter<GalleryMoment>[];
+  currentUserId: string;
+  meLabel: string;
+  partnerName: string;
+  onOpen: (id: string) => void;
+}) {
+  const t = useTranslations("moments");
+
+  return (
+    <div className="flex flex-col gap-8">
+      {chapters.map((chapter, chapterIdx) => (
+        <section key={chapter.key} className="flex flex-col gap-3">
+          {(chapter.yearMonthLabel || chapter.placeSummary) && (
+            <header className="flex items-end justify-between gap-3 pt-1">
+              <div className="min-w-0">
+                {chapter.yearMonthLabel && (
+                  <h3 className="text-foreground text-[19px] leading-tight font-bold tracking-tight">
+                    {chapter.yearMonthLabel}
+                  </h3>
+                )}
+                {chapter.placeSummary && (
+                  <p className="text-dusk-ink mt-0.5 flex items-center gap-1 truncate text-xs font-medium">
+                    <MapPin className="size-3 shrink-0" />
+                    <span className="truncate">{chapter.placeSummary}</span>
+                  </p>
+                )}
+              </div>
+              <span className="font-handwritten text-muted-foreground shrink-0 text-base leading-none">
+                {t("chapterCount", { count: chapter.totalCount })}
+              </span>
+            </header>
+          )}
+
+          <div className="flex flex-col gap-2">
+            {chapter.blocks.map((block, blockIdx) => (
+              <EditorialBlockView
+                key={block.key}
+                block={block}
+                isFirstBlockOfFeed={chapterIdx === 0 && blockIdx === 0}
+                currentUserId={currentUserId}
+                meLabel={meLabel}
+                partnerName={partnerName}
+                onOpen={onOpen}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+const COMPACT_BLOCK_SIZE = 18;
+
+const CompactGridBlock = memo(function CompactGridBlock({
+  items,
+  isFirstBlock,
+  onOpen,
+}: {
+  items: GalleryMoment[];
+  isFirstBlock: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const t = useTranslations("moments");
+  const estimatedHeight = Math.max(120, Math.ceil(items.length / 3) * 136);
+  const { ref, visible, lockedHeight } = useViewportWindow(estimatedHeight);
+
+  return (
+    <div
+      ref={ref}
+      style={{
+        contentVisibility: "auto",
+        containIntrinsicBlockSize: `auto ${estimatedHeight}px`,
+        minHeight: visible ? undefined : `${lockedHeight}px`,
+      }}
+      className="grid grid-cols-3 gap-1"
+    >
+      {visible &&
+        items.map((moment, idx) => (
+          <button
+            key={moment.id}
+            type="button"
+            onClick={() => onOpen(moment.id)}
+            aria-label={moment.caption ?? t("viewOriginal")}
+            className="bg-muted relative aspect-square w-full overflow-hidden rounded-[6px] text-left ring-1 ring-black/6 ring-inset dark:ring-white/10"
+          >
+            <ProgressivePhoto
+              moment={moment}
+              alt={moment.caption ?? t("altDefault")}
+              priority={isFirstBlock && idx < 6}
+            />
+          </button>
+        ))}
+    </div>
+  );
+});
+
+export function CompactPhotoGrid({
+  moments,
+  onOpen,
+}: {
+  moments: GalleryMoment[];
+  onOpen: (id: string) => void;
+}) {
+  const blocks: GalleryMoment[][] = [];
+  for (let i = 0; i < moments.length; i += COMPACT_BLOCK_SIZE) {
+    blocks.push(moments.slice(i, i + COMPACT_BLOCK_SIZE));
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      {blocks.map((chunk, idx) => (
+        <CompactGridBlock
+          key={`${chunk[0]!.id}:${chunk.length}`}
+          items={chunk}
+          isFirstBlock={idx === 0}
+          onOpen={onOpen}
+        />
+      ))}
+    </div>
+  );
+}
+
+const MissingMetaTile = memo(function MissingMetaTile({
+  moment,
+  mine,
+  onOpen,
+  onEdit,
+  onDelete,
+}: {
+  moment: GalleryMoment;
+  mine: boolean;
+  onOpen: (id: string) => void;
+  onEdit: (moment: GalleryMoment) => void;
+  onDelete: (id: string) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const ratio = clampedHeightRatio(moment);
+  const missingDate = moment.takenAt === null;
+  const missingLocation = moment.lat === null || moment.lng === null;
+
+  return (
+    <figure className="bg-muted overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset dark:ring-white/10">
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => onOpen(moment.id)}
+          aria-label={moment.caption ?? t("viewOriginal")}
+          className="relative block w-full overflow-hidden text-left"
+          style={{ aspectRatio: `1 / ${ratio}` }}
+        >
+          <ProgressivePhoto moment={moment} alt={moment.caption ?? t("altDefault")} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onEdit(moment)}
+          aria-label={t("editMeta")}
+          className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-900/70 px-2 py-1 text-[11px] font-medium text-zinc-50 backdrop-blur-sm"
+        >
+          {missingDate && <Calendar className="size-3" />}
+          {missingLocation && <MapPin className="size-3" />}
+          <span>{t("addInfo")}</span>
+        </button>
+
+        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="bg-background/85"
+            aria-label={t("editMeta")}
+            onClick={() => onEdit(moment)}
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+          {mine && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="bg-background/85"
+              aria-label={t("delete")}
+              onClick={() => onDelete(moment.id)}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-background/95 flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
+        <span className="text-muted-foreground truncate">
+          {moment.takenAt
+            ? fmt.ymd(dateOnly(moment.takenAt), { year: true })
+            : t("missingDateBadge")}
+          {" · "}
+          {moment.lat !== null ? (moment.placeName ?? t("hasLocation")) : t("missingLocationBadge")}
+        </span>
+        <Button type="button" variant="ghost" size="xs" onClick={() => onEdit(moment)}>
+          {t("editShort")}
+        </Button>
+      </div>
+    </figure>
+  );
+});
+
+export function MissingMetaGrid({
+  moments,
+  currentUserId,
+  onOpen,
+  onEdit,
+  onDelete,
+}: {
+  moments: GalleryMoment[];
+  currentUserId: string;
+  onOpen: (id: string) => void;
+  onEdit: (moment: GalleryMoment) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 items-start gap-2">
+      {moments.map((m) => (
+        <MissingMetaTile
+          key={m.id}
+          moment={m}
+          mine={m.uploaderId === currentUserId}
+          onOpen={onOpen}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function EditorialSkeleton() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-3 py-1">
+      <div className="bg-muted aspect-[4/3] w-full animate-pulse rounded-2xl" />
+      <div className="grid grid-cols-12 gap-1.5">
+        <div className="bg-muted col-span-7 min-h-[210px] animate-pulse rounded-xl opacity-75" />
+        <div className="col-span-5 flex flex-col gap-1.5">
+          <div className="bg-muted aspect-square animate-pulse rounded-xl opacity-65" />
+          <div className="bg-muted aspect-square animate-pulse rounded-xl opacity-55" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function InfiniteScrollSentinel({
+  hasMore,
+  loading,
+  onLoad,
+}: {
+  hasMore: boolean;
+  loading: boolean;
+  onLoad: () => void;
+}) {
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const onLoadRef = useRef(onLoad);
+
+  useEffect(() => {
+    onLoadRef.current = onLoad;
+  }, [onLoad]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onLoadRef.current();
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, loading]);
+
+  return (
+    <div ref={sentinelRef} className="pt-1">
+      <LoadMore hasMore={hasMore} loading={loading} onLoad={onLoad} />
+    </div>
+  );
+}

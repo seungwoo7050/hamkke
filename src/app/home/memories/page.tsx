@@ -38,10 +38,12 @@ export default async function MemoriesPage({ searchParams }: PageProps<"/home/me
           past={
             <>
               <MomentFeed />
-              <MeetupTimeline />
-              <FlightHistory />
-              <OpenedCapsules />
-              <QuestionHistory />
+              <div className="border-border/60 mt-10 border-t pt-2">
+                <MeetupTimeline />
+                <FlightHistory />
+                <OpenedCapsules />
+                <QuestionHistory />
+              </div>
             </>
           }
         />
