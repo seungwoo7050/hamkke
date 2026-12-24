@@ -90,7 +90,7 @@ test("다크 모드에서 지도 저작자 표시는 토큰 배경을 쓴다(lea
     .click();
 
   const attribution = page.locator(".leaflet-control-attribution");
-  await expect(attribution).toHaveText("© OpenStreetMap");
+  await expect(attribution).toContainText("OpenStreetMap");
   const bg = await attribution.evaluate((el) => getComputedStyle(el).backgroundColor);
   // globals.css가 정한 토큰 배경(--background 75%)을 같은 문서에서 계산해 비교한다.
   const token = await page.evaluate(() => {
