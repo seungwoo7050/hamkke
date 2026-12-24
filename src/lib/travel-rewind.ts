@@ -323,3 +323,97 @@ export function interpolatePathAt(
   const bearingDeg = computeBearingDeg({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
   return { latLng, partialPath, bearingDeg };
 }
+
+export function formatDwellDurationMinutes(startAt: number, endAt: number): number {
+  return Math.max(0, Math.round((endAt - startAt) / 60_000));
+}
+
+/**
+ * 스팟 내 여러 사진·영상 중 대표 하이라이트(기본 5장)를 시간순으로 샘플링한다.
+ * 첫/끝 컷을 고정하고 영상 컷을 우선 포함하며, 두 사람이 함께 찍은 경우 업로더가 번갈아 나오도록 고른다.
+ */
+export function selectStopHighlights(
+  moments: readonly RewindMomentInput[],
+  maxCount = 5,
+): RewindMomentInput[] {
+  if (maxCount <= 0 || moments.length === 0) return [];
+  if (moments.length <= maxCount) return [...moments];
+  if (maxCount === 1) return [moments[0]!];
+
+  const picked = new Set<number>([0, moments.length - 1]);
+  const mid = (moments.length - 1) / 2;
+
+  // 1. 영상 컷이 아직 포함되지 않았으면 중앙에 가장 가까운 영상 컷을 우선 포함한다.
+  if (picked.size < maxCount) {
+    const hasVideo = [...picked].some((idx) => moments[idx]?.mediaKind === "video");
+    if (!hasVideo) {
+      let bestVideoIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < moments.length; i++) {
+        if (picked.has(i) || moments[i]?.mediaKind !== "video") continue;
+        const d = Math.abs(i - mid);
+        if (d < bestDist) {
+          bestDist = d;
+          bestVideoIdx = i;
+        }
+      }
+      if (bestVideoIdx >= 0) {
+        picked.add(bestVideoIdx);
+      }
+    }
+  }
+
+  // 2. 남은 슬롯을 균등 간격으로 채우되, 두 업로더가 있으면 직전 업로더와 교차되도록 우선 선택한다.
+  const hasMultipleUploaders = new Set(moments.map((m) => m.uploaderId)).size >= 2;
+  const need = maxCount - picked.size;
+
+  if (need > 0) {
+    const radius = Math.max(1, Math.floor((moments.length - 1) / (need + 1)));
+
+    for (let k = 1; k <= need; k++) {
+      const target = Math.round((k * (moments.length - 1)) / (need + 1));
+
+      let prevPickedIdx = -1;
+      for (const idx of picked) {
+        if (idx < target && idx > prevPickedIdx) {
+          prevPickedIdx = idx;
+        }
+      }
+      const prevUploader = prevPickedIdx >= 0 ? moments[prevPickedIdx]?.uploaderId : undefined;
+
+      let chosen = -1;
+      if (hasMultipleUploaders && prevUploader) {
+        for (let offset = 0; offset <= radius; offset++) {
+          const candidates = offset === 0 ? [target] : [target + offset, target - offset];
+          for (const c of candidates) {
+            if (c < 0 || c >= moments.length || picked.has(c)) continue;
+            if (moments[c]?.uploaderId !== prevUploader) {
+              chosen = c;
+              break;
+            }
+          }
+          if (chosen >= 0) break;
+        }
+      }
+
+      if (chosen < 0) {
+        for (let offset = 0; offset < moments.length; offset++) {
+          const candidates = offset === 0 ? [target] : [target + offset, target - offset];
+          for (const c of candidates) {
+            if (c >= 0 && c < moments.length && !picked.has(c)) {
+              chosen = c;
+              break;
+            }
+          }
+          if (chosen >= 0) break;
+        }
+      }
+
+      if (chosen >= 0) {
+        picked.add(chosen);
+      }
+    }
+  }
+
+  return [...picked].sort((a, b) => a - b).map((idx) => moments[idx]!);
+}

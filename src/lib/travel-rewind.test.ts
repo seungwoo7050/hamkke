@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   classifyTransportMode,
   computeBearingDeg,
+  formatDwellDurationMinutes,
   interpolatePathAt,
   segmentTravelTrips,
+  selectStopHighlights,
   skyMoodForHour,
   type RewindMomentInput,
 } from "./travel-rewind";
@@ -178,5 +180,38 @@ describe("travel-rewind 세그멘테이션·경로 엔진", () => {
     expect(interpolatePathAt(path, 0).latLng).toEqual([37.0, 127.0]);
     expect(interpolatePathAt(path, 0.5).latLng).toEqual([37.5, 127.5]);
     expect(interpolatePathAt(path, 1).latLng).toEqual([38.0, 128.0]);
+  });
+
+  it("selectStopHighlights: maxCount 이하이면 그대로, 초과 시 첫/끝·영상·업로더 교차를 반영해 시간순 샘플링한다", () => {
+    const base = Array.from({ length: 4 }, (_, i) => makeMoment(`s-${i}`));
+    expect(selectStopHighlights(base, 5).map((m) => m.id)).toEqual(["s-0", "s-1", "s-2", "s-3"]);
+
+    const t0 = new Date("2026-05-01T10:00:00.000Z").getTime();
+    const fifteen = Array.from({ length: 15 }, (_, i) =>
+      makeMoment(`m-${String(i).padStart(2, "0")}`, {
+        takenAt: new Date(t0 + i * 60_000),
+        uploaderId: i % 2 === 0 ? "user-a" : "user-b",
+        mediaKind: i === 6 ? "video" : "image",
+      }),
+    );
+
+    const sampled = selectStopHighlights(fifteen, 5);
+    expect(sampled).toHaveLength(5);
+    expect(sampled[0]!.id).toBe("m-00");
+    expect(sampled[4]!.id).toBe("m-14");
+    expect(sampled.some((m) => m.mediaKind === "video")).toBe(true);
+    expect(new Set(sampled.map((m) => m.id)).size).toBe(5);
+    expect(new Set(sampled.map((m) => m.uploaderId)).size).toBe(2);
+    // 시간순(인덱스 오름차순) 유지 확인
+    for (let i = 1; i < sampled.length; i++) {
+      expect(sampled[i - 1]!.id.localeCompare(sampled[i]!.id)).toBeLessThan(0);
+    }
+  });
+
+  it("formatDwellDurationMinutes: 0ms·음수·90분을 정확히 반올림한다", () => {
+    const t0 = new Date("2026-05-01T10:00:00.000Z").getTime();
+    expect(formatDwellDurationMinutes(t0, t0)).toBe(0);
+    expect(formatDwellDurationMinutes(t0, t0 - 5000)).toBe(0);
+    expect(formatDwellDurationMinutes(t0, t0 + 90 * 60_000)).toBe(90);
   });
 });
