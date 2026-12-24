@@ -5,6 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import {
   Calendar,
   Image as ImageIcon,
+  MapPin,
   MessageCircle,
   ShieldCheck,
   Sparkles,
@@ -39,6 +40,8 @@ function ItemIcon({ icon }: { icon: PatchItemIcon }) {
       return <UserRound className={cls} />;
     case "shield":
       return <ShieldCheck className={cls} />;
+    case "map":
+      return <MapPin className={cls} />;
   }
 }
 

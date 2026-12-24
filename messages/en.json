@@ -781,28 +781,28 @@
   },
   "changelog": {
     "title": "What's new in Hamkke",
-    "subtitle": "A few improvements to chatting and keeping memories together",
+    "subtitle": "A smoother, more thoughtful filmbook gallery, atlas map, and question mailbox",
     "confirm": "Got it",
     "items": {
-      "batchUpload": {
-        "title": "Batch upload up to 30 files & retry",
-        "desc": "Select up to 30 photos or videos at once in Chat and Memories, track progress, and retry only failed items."
+      "filmbookGallery": {
+        "title": "Filmbook gallery & zero-lag 60fps thumbnails",
+        "desc": "Switch between Story and Grid views while 640px thumbnails, video posters, and cached URLs keep hundreds of memories smooth."
       },
-      "dedup": {
-        "title": "SHA-256 duplicate protection & shared originals",
-        "desc": "Automatically skips duplicate uploads and reuses existing files across Chat and Memories with zero extra storage."
+      "memoryAtlas": {
+        "title": "Redesigned Memory Atlas map",
+        "desc": "Native light and dark map themes, stacked photo clusters, full-screen atlas view, swipeable cards, and curved travel arcs."
       },
-      "chatDelete": {
-        "title": "Delete your own chat messages & media",
-        "desc": "Remove text, photos, videos or voice messages you sent with confirmation, immediately reclaiming storage."
+      "lightboxViewer": {
+        "title": "Filmstrip scrubber, zoom & map jump",
+        "desc": "Jump across cuts from the bottom filmstrip, double-tap or pinch to zoom, and fly straight to the moment's spot on the map."
       },
-      "chatScroll": {
-        "title": "Clean boxless chat scrollbars",
-        "desc": "Subtle thin scrollbars match the theme without covering composer text when typing multi-line messages."
+      "questionMailbox": {
+        "title": "Daily question mailbox & gentle nudge",
+        "desc": "Catch up on past questions your partner answered across time zones, and send a gentle reminder when one is waiting."
       },
-      "storagePrune": {
-        "title": "Optional auto-prune for chat media",
-        "desc": "Opt in from Settings to link duplicates to Memories first and prune only oldest chat media when full—Memories stay untouched."
+      "batchLocationSync": {
+        "title": "90-item split uploads & time-window location sync",
+        "desc": "Upload up to 90 photos or videos in smooth batches and fill missing spots using nearby-in-time couple photos."
       }
     }
   }

@@ -38,7 +38,7 @@ describe("changelog 노출 판정", () => {
     ).toBe(false);
     expect(
       shouldShowPatchNotes({
-        userCreatedAt: "2026-12-20T09:00:00.000Z",
+        userCreatedAt: "2027-01-01T09:00:00.000Z",
         lastSeenPatchVersion: null,
       }),
     ).toBe(false);
