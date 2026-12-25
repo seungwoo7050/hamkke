@@ -154,6 +154,8 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
                 moments: [],
                 nextCursor: undefined,
                 missingMetaCount: scannedOnce ? 0 : 1,
+                suspectMetaCount: 0,
+                needsReviewCount: scannedOnce ? 0 : 1,
                 unscannedMissingCount: scannedOnce ? 0 : 1,
               },
             },
@@ -170,13 +172,14 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
           },
         };
       }
-      if (proc === "moment.locationSuggestions") {
+      if (proc === "moment.reviewOverview") {
         return {
           result: {
             data: {
               json: {
                 windowMinutes: 60,
                 hasAnyLocatedMoments: true,
+                anomalies: [],
                 suggestions: suggestionsApplied
                   ? []
                   : [
@@ -185,6 +188,10 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
                         momentThumbUrl: svgDataUrl,
                         momentKind: "image",
                         momentTakenAt: "2026-12-14T05:12:00.000Z",
+                        momentTakenAtPrecision: "exact",
+                        momentLat: null,
+                        momentLng: null,
+                        momentPlaceName: null,
                         momentUploaderId: a.userId,
                         anchorId: "moment-anchor-1",
                         anchorThumbUrl: svgDataUrl,
@@ -192,10 +199,17 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
                         anchorTakenAt: "2026-12-14T05:00:00.000Z",
                         anchorUploaderId: b.userId,
                         isFromPartner: true,
+                        reasonCode: "partner_colocated_time",
+                        confidence: "high",
+                        coLocationVerified: true,
+                        isOverwrite: false,
                         diffMinutes: 12,
-                        lat: 37.5446,
-                        lng: 127.056,
-                        placeName: "성수동 카페",
+                        distanceKm: null,
+                        suggestedTakenAt: null,
+                        suggestedTakenAtPrecision: null,
+                        suggestedLat: 37.5446,
+                        suggestedLng: 127.056,
+                        suggestedPlaceName: "성수동 카페",
                       },
                     ],
               },
@@ -203,7 +217,7 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
           },
         };
       }
-      if (proc === "moment.applyLocationSuggestions") {
+      if (proc === "moment.applyMetadataSuggestions") {
         suggestionsApplied = true;
         return { result: { data: { json: { applied: 1, skipped: 0 } } } };
       }
@@ -266,7 +280,7 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
     "true",
   );
 
-  await page.getByRole("button", { name: /날짜·위치가 비어 있는 1건 정리하기/ }).click();
+  await page.getByRole("button", { name: /정리가 필요한 사진·영상\s*1\s*건 보기/ }).click();
 
   // 같은 시간대 사진 위치 추천 카드(시간 범위 토글 + 일괄 적용) 확인.
   await expect(page.getByText("같은 시간대 사진 위치 추천")).toBeVisible();
