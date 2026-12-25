@@ -278,3 +278,55 @@ export function detectMetadataAnomalies({
 
   return result;
 }
+
+export type AnomalyGroupKey = string;
+
+export type AnomalyGroup<T extends { momentId: string; items: readonly MetadataAnomaly[] }> = {
+  key: AnomalyGroupKey;
+  code: AnomalyCode;
+  field: "takenAt" | "location";
+  severity: "high" | "medium";
+  suggestedOffsetHours: number | null;
+  items: T[];
+};
+
+/**
+ * 이상치 목록을 (code, suggestedOffsetHours ?? "none") 기준으로 묶고,
+ * 심각도(high 우선) -> 항목 수 내림차순 -> 키 오름차순으로 정렬한다.
+ */
+export function groupMetadataAnomalies<
+  T extends { momentId: string; items: readonly MetadataAnomaly[] },
+>(anomalies: readonly T[]): AnomalyGroup<T>[] {
+  if (anomalies.length === 0) return [];
+
+  const groups = new Map<AnomalyGroupKey, AnomalyGroup<T>>();
+
+  for (const entry of anomalies) {
+    const primary = entry.items[0];
+    if (!primary) continue;
+    const offset =
+      entry.items.find((i) => i.suggestedOffsetHours != null)?.suggestedOffsetHours ?? null;
+    const key: AnomalyGroupKey = `${primary.code}:${offset ?? "none"}`;
+
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(entry);
+      if (primary.severity === "high") existing.severity = "high";
+    } else {
+      groups.set(key, {
+        key,
+        code: primary.code,
+        field: primary.field,
+        severity: primary.severity,
+        suggestedOffsetHours: offset,
+        items: [entry],
+      });
+    }
+  }
+
+  return [...groups.values()].sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === "high" ? -1 : 1;
+    if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+    return a.key.localeCompare(b.key);
+  });
+}

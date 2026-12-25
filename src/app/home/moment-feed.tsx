@@ -12,8 +12,10 @@ import {
   Calendar,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Film,
   Flag,
   Grid3X3,
@@ -63,6 +65,7 @@ import {
   getEditSuggestionVisibility,
   getSuggestionDiffDescriptor,
 } from "@/lib/moment-edit-suggestion";
+import { groupMetadataAnomalies, type AnomalyGroup } from "@/lib/moment-meta-anomaly";
 import {
   DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   LOCATION_SYNC_WINDOW_OPTIONS,
@@ -101,6 +104,7 @@ import {
 } from "./memories/moment-gallery";
 import { EmptyRow } from "./memories/section";
 import {
+  AnomalyGroupStackCard,
   AnomalyReviewCard,
   SuggestionReviewCard,
   type ReviewAnomalyItem,
@@ -159,6 +163,8 @@ export function MomentFeed() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMomentIds, setSelectedMomentIds] = useState<Set<string>>(() => new Set());
   const lastSelectedIdRef = useRef<string | null>(null);
+  const [anomaliesExpandedOverride, setAnomaliesExpandedOverride] = useState<boolean | null>(null);
+  const [inspectAnomalyGroupKey, setInspectAnomalyGroupKey] = useState<string | null>(null);
 
   const filter = view === "needsReview" ? reviewFilter : "all";
   const listQuery = useInfiniteQuery({
@@ -264,6 +270,7 @@ export function MomentFeed() {
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
   const suspectMetaCount = listQuery.data?.pages[0]?.suspectMetaCount ?? 0;
   const needsReviewCount = listQuery.data?.pages[0]?.needsReviewCount ?? missingMetaCount;
+  const quickCheckCount = listQuery.data?.pages[0]?.quickCheckCount ?? suspectMetaCount;
   const totalReviewAttentionCount =
     listQuery.data?.pages[0]?.totalAttentionCount ?? needsReviewCount;
   const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
@@ -279,6 +286,20 @@ export function MomentFeed() {
   });
 
   const anomalies = useMemo(() => reviewQuery.data?.anomalies ?? [], [reviewQuery.data?.anomalies]);
+  const anomalyGroups = useMemo(() => groupMetadataAnomalies(anomalies), [anomalies]);
+  const inspectedAnomalyGroup = useMemo(
+    () =>
+      inspectAnomalyGroupKey
+        ? (anomalyGroups.find((g) => g.key === inspectAnomalyGroupKey) ?? null)
+        : null,
+    [anomalyGroups, inspectAnomalyGroupKey],
+  );
+  const defaultAnomaliesCollapsed =
+    reviewFilter === "needsReview" &&
+    (anomalyGroups.length > 2 || anomalies.length > 5) &&
+    missingMetaCount > 0;
+  const anomaliesExpanded =
+    reviewFilter === "suspect" ? true : (anomaliesExpandedOverride ?? !defaultAnomaliesCollapsed);
   const suggestions = useMemo(
     () => reviewQuery.data?.suggestions ?? [],
     [reviewQuery.data?.suggestions],
@@ -371,6 +392,54 @@ export function MomentFeed() {
       offsetMinutes: tzOffset * 60,
     });
     toast(t("anomalyFixedToast"));
+  }
+
+  async function handleFixAnomalyGroup(group: AnomalyGroup<ReviewAnomalyItem>) {
+    if (group.suggestedOffsetHours == null) return;
+    const offsetMinutes = group.suggestedOffsetHours * 60;
+    const ids = group.items.filter((i) => i.momentTakenAt != null).map((i) => i.momentId);
+    if (ids.length === 0) return;
+
+    let updated = 0;
+    for (const batch of chunkArray(ids, 100)) {
+      const res = await bulkShiftMutation.mutateAsync({ ids: batch, offsetMinutes });
+      updated += res.updated;
+    }
+    if (updated > 0) {
+      toast(t("anomalyGroupFixedToast", { count: updated }), {
+        action: {
+          label: t("undoAction"),
+          onClick: () => {
+            void (async () => {
+              let reverted = 0;
+              for (const batch of chunkArray(ids, 100)) {
+                const res = await bulkShiftMutation.mutateAsync({
+                  ids: batch,
+                  offsetMinutes: -offsetMinutes,
+                });
+                reverted += res.updated;
+              }
+              if (reverted > 0) {
+                toast(t("anomalyGroupUndoneToast", { count: reverted }));
+              }
+            })();
+          },
+        },
+      });
+    }
+  }
+
+  async function handleVerifyAnomalyGroup(group: AnomalyGroup<ReviewAnomalyItem>) {
+    const ids = group.items.map((i) => i.momentId);
+    if (ids.length === 0) return;
+    let updated = 0;
+    for (const batch of chunkArray(ids, 100)) {
+      const res = await verifyMutation.mutateAsync({ ids: batch });
+      updated += res.updated;
+    }
+    if (updated > 0) {
+      toast(t("bulkVerifiedToast", { count: updated }));
+    }
   }
 
   async function handleScanOriginals() {
@@ -569,9 +638,21 @@ export function MomentFeed() {
           >
             {(
               [
-                { id: "needsReview", label: t("reviewTabAll", { count: needsReviewCount }) },
-                { id: "missingMeta", label: t("reviewTabMissing", { count: missingMetaCount }) },
-                { id: "suspect", label: t("reviewTabSuspect", { count: suspectMetaCount }) },
+                {
+                  id: "needsReview" as const,
+                  label: t("reviewTabAllLabel"),
+                  count: totalReviewAttentionCount,
+                },
+                {
+                  id: "suspect" as const,
+                  label: t("reviewTabQuickCheckLabel"),
+                  count: quickCheckCount,
+                },
+                {
+                  id: "missingMeta" as const,
+                  label: t("reviewTabMissingLabel"),
+                  count: missingMetaCount,
+                },
               ] as const
             ).map((tab) => {
               const active = reviewFilter === tab.id;
@@ -597,7 +678,10 @@ export function MomentFeed() {
                       className="bg-primary absolute inset-0 rounded-full"
                     />
                   )}
-                  <span className="relative z-10 tabular-nums">{tab.label}</span>
+                  <span className="relative z-10 inline-flex items-center gap-1 tabular-nums">
+                    <span>{tab.label}</span>
+                    <RollingNumber value={tab.count} className="opacity-85" />
+                  </span>
                 </button>
               );
             })}
@@ -748,32 +832,88 @@ export function MomentFeed() {
         <p className="text-muted-foreground mb-3 text-xs leading-relaxed">{t("mobileGpsHint")}</p>
       )}
 
-      {view === "needsReview" && anomalies.length > 0 && (
+      {view === "needsReview" && reviewFilter !== "missingMeta" && anomalyGroups.length > 0 && (
         <div className="border-border bg-muted/50 mb-3 flex flex-col gap-2 rounded-2xl border p-3">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="text-dusk-ink size-4 shrink-0" />
-            <span className="text-foreground text-xs font-semibold">
-              {t("anomalySectionTitle")}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Sparkles className="text-dusk-ink size-4 shrink-0" />
+              <span className="text-foreground truncate text-xs font-semibold tabular-nums">
+                {reviewFilter === "needsReview"
+                  ? t("anomalySummaryBar", {
+                      groups: anomalyGroups.length,
+                      items: anomalies.length,
+                    })
+                  : t("anomalySectionTitle")}
+              </span>
+            </div>
+            {reviewFilter === "needsReview" && (
+              <button
+                type="button"
+                aria-expanded={anomaliesExpanded}
+                onClick={() => {
+                  triggerLightHaptic();
+                  setAnomaliesExpandedOverride((prev) => !(prev ?? !defaultAnomaliesCollapsed));
+                }}
+                className="text-muted-foreground hover:text-foreground inline-flex shrink-0 touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]"
+              >
+                <span>{anomaliesExpanded ? t("anomalyCollapse") : t("anomalyExpand")}</span>
+                {anomaliesExpanded ? (
+                  <ChevronUp className="size-3.5" />
+                ) : (
+                  <ChevronDown className="size-3.5" />
+                )}
+              </button>
+            )}
           </div>
-          <div className="flex flex-col gap-1.5">
-            <AnimatePresence initial={false}>
-              {anomalies.map((anom) => (
-                <AnomalyReviewCard
-                  key={anom.momentId}
-                  anomaly={anom}
-                  timeZone={userTimeZone}
-                  applying={bulkShiftMutation.isPending}
-                  onApplyFix={(a) => void handleQuickFixAnomaly(a)}
-                  onEdit={(id) => {
-                    const found = moments.find((m) => m.id === id) ?? anom.moment;
-                    if (found) setEditing(found);
-                  }}
-                  onVerify={(id) => void verifyMutation.mutateAsync({ ids: [id] })}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
+
+          <AnimatePresence initial={false}>
+            {anomaliesExpanded && (
+              <motion.div
+                key="anomaly-group-list"
+                initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                transition={SPRING_SNAPPY}
+                className="overflow-hidden"
+              >
+                <div
+                  className={cn(
+                    "flex flex-col gap-1.5",
+                    reviewFilter === "needsReview" &&
+                      "chat-scrollbar max-h-64 overflow-y-auto pr-1",
+                  )}
+                >
+                  {(reviewFilter === "needsReview" ? anomalyGroups.slice(0, 3) : anomalyGroups).map(
+                    (group) => (
+                      <AnomalyGroupStackCard
+                        key={group.key}
+                        group={group}
+                        applying={bulkShiftMutation.isPending || verifyMutation.isPending}
+                        onFixAll={(g) => void handleFixAnomalyGroup(g)}
+                        onReviewGroup={(g) => setInspectAnomalyGroupKey(g.key)}
+                        onVerifyAll={(g) => void handleVerifyAnomalyGroup(g)}
+                      />
+                    ),
+                  )}
+                </div>
+
+                {reviewFilter === "needsReview" && anomalyGroups.length > 3 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="text-muted-foreground hover:text-foreground mt-1.5 w-full touch-manipulation active:scale-[0.97]"
+                    onClick={() => {
+                      triggerLightHaptic();
+                      setReviewFilter("suspect");
+                    }}
+                  >
+                    {t("anomalyViewAllInTab", { count: anomalyGroups.length })}
+                  </Button>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -1110,6 +1250,40 @@ export function MomentFeed() {
           setView("map");
         }}
       />
+
+      <Drawer
+        open={inspectedAnomalyGroup !== null}
+        onOpenChange={(open) => !open && setInspectAnomalyGroupKey(null)}
+      >
+        <DrawerContent>
+          <div className="overflow-y-auto">
+            <DrawerHeader className="pb-3">
+              <DrawerTitle>{t("anomalySectionTitle")}</DrawerTitle>
+            </DrawerHeader>
+            {inspectedAnomalyGroup && (
+              <div className="chat-scrollbar flex max-h-[60dvh] flex-col gap-1.5 overflow-y-auto px-4 pb-6">
+                <AnimatePresence initial={false}>
+                  {inspectedAnomalyGroup.items.map((anom) => (
+                    <AnomalyReviewCard
+                      key={anom.momentId}
+                      anomaly={anom}
+                      timeZone={userTimeZone}
+                      applying={bulkShiftMutation.isPending}
+                      onApplyFix={(a) => void handleQuickFixAnomaly(a)}
+                      onEdit={(id) => {
+                        const found = moments.find((m) => m.id === id) ?? anom.moment;
+                        setInspectAnomalyGroupKey(null);
+                        if (found) setEditing(found);
+                      }}
+                      onVerify={(id) => void verifyMutation.mutateAsync({ ids: [id] })}
+                    />
+                  ))}
+                </AnimatePresence>
+              </div>
+            )}
+          </div>
+        </DrawerContent>
+      </Drawer>
 
       <Drawer open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DrawerContent>

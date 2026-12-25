@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { detectMetadataAnomalies, type AnomalyMomentInput } from "./moment-meta-anomaly";
+import {
+  detectMetadataAnomalies,
+  groupMetadataAnomalies,
+  type AnomalyMomentInput,
+  type MetadataAnomaly,
+} from "./moment-meta-anomaly";
 
 function makeMoment(overrides: Partial<AnomalyMomentInput> & { id: string }): AnomalyMomentInput {
   return {
@@ -204,5 +209,54 @@ describe("detectMetadataAnomalies", () => {
       ],
     });
     expect(res.size).toBe(0);
+  });
+});
+
+describe("groupMetadataAnomalies", () => {
+  it("빈 입력이면 빈 배열을 반환한다", () => {
+    expect(groupMetadataAnomalies([])).toEqual([]);
+  });
+
+  it("(code, suggestedOffsetHours ?? none)별로 묶고 시차 오프셋(+9 vs -9)을 분리하며 심각도·개수순 정렬한다", () => {
+    const mk = (id: string, anomaly: MetadataAnomaly) => ({
+      momentId: id,
+      items: [anomaly] as const,
+    });
+
+    const grouped = groupMetadataAnomalies([
+      mk("tz1", {
+        code: "timezone_shift_suspect",
+        field: "takenAt",
+        severity: "medium",
+        suggestedOffsetHours: -9,
+      }),
+      mk("tz2", {
+        code: "timezone_shift_suspect",
+        field: "takenAt",
+        severity: "medium",
+        suggestedOffsetHours: -9,
+      }),
+      mk("tz3", {
+        code: "timezone_shift_suspect",
+        field: "takenAt",
+        severity: "medium",
+        suggestedOffsetHours: 9,
+      }),
+      mk("fut1", {
+        code: "future_taken_at",
+        field: "takenAt",
+        severity: "high",
+      }),
+    ]);
+
+    expect(grouped.map((g) => g.key)).toEqual([
+      "future_taken_at:none",
+      "timezone_shift_suspect:-9",
+      "timezone_shift_suspect:9",
+    ]);
+    expect(grouped[0]!.items.map((i) => i.momentId)).toEqual(["fut1"]);
+    expect(grouped[1]!.items.map((i) => i.momentId)).toEqual(["tz1", "tz2"]);
+    expect(grouped[1]!.suggestedOffsetHours).toBe(-9);
+    expect(grouped[2]!.suggestedOffsetHours).toBe(9);
   });
 });

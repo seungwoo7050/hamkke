@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { momentYmd } from "@/lib/datetime";
+import type { AnomalyGroup } from "@/lib/moment-meta-anomaly";
 import { SPRING_SNAPPY, triggerLightHaptic, useReducedMotionSafe } from "@/lib/motion";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 
@@ -26,6 +27,151 @@ function formatCompactMomentDate(
   const ymd = momentYmd(date, p, timeZone);
   const day = fmt.ymd(ymd, { year: true });
   return p === "dateOnly" ? day : `${day} ${fmt.time(new Date(date), timeZone)}`;
+}
+
+export function AnomalyGroupStackCard({
+  group,
+  applying,
+  onFixAll,
+  onReviewGroup,
+  onVerifyAll,
+}: {
+  group: AnomalyGroup<ReviewAnomalyItem>;
+  applying?: boolean;
+  onFixAll?: (group: AnomalyGroup<ReviewAnomalyItem>) => void;
+  onReviewGroup: (group: AnomalyGroup<ReviewAnomalyItem>) => void;
+  onVerifyAll: (group: AnomalyGroup<ReviewAnomalyItem>) => void;
+}) {
+  const t = useTranslations("moments");
+  const reduced = useReducedMotionSafe();
+  const count = group.items.length;
+  const previews = group.items.slice(0, 3);
+  const hoursLabel =
+    group.suggestedOffsetHours != null
+      ? group.suggestedOffsetHours > 0
+        ? `+${group.suggestedOffsetHours}`
+        : String(group.suggestedOffsetHours)
+      : "±?";
+
+  const title =
+    group.code === "timezone_shift_suspect"
+      ? t("anomalyGroupTimezoneShift", { count, hours: hoursLabel })
+      : group.code === "future_taken_at"
+        ? t("anomalyGroupFutureTakenAt", { count })
+        : group.code === "implausible_past"
+          ? t("anomalyGroupImplausiblePast", { count })
+          : group.code === "impossible_travel"
+            ? t("anomalyGroupImpossibleTravel", { count })
+            : t("anomalyGroupBatchOutlier", { count });
+
+  const canFixAll =
+    Boolean(onFixAll) &&
+    group.suggestedOffsetHours !== null &&
+    group.items.some((i) => i.momentTakenAt != null);
+
+  return (
+    <motion.div
+      layout={!reduced}
+      initial={reduced ? false : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
+      transition={SPRING_SNAPPY}
+      className="bg-background/90 flex items-center gap-2.5 rounded-2xl p-1.5 pr-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ring-1 ring-black/8 backdrop-blur-xl ring-inset dark:ring-white/12"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          triggerLightHaptic();
+          onReviewGroup(group);
+        }}
+        className="flex min-w-0 flex-1 touch-manipulation items-center gap-2.5 text-left active:scale-[0.99]"
+      >
+        <div className="flex shrink-0 items-center">
+          {previews.map((item, idx) => (
+            <div
+              key={item.momentId}
+              className={cn(
+                "bg-muted relative size-11 shrink-0 overflow-hidden rounded-[10px] ring-1 ring-black/10 ring-inset dark:ring-white/12",
+                idx > 0 && "-ml-3.5 shadow-sm",
+              )}
+              style={{ zIndex: previews.length - idx }}
+            >
+              {item.momentKind === "video" && !item.momentThumbUrl ? (
+                <span className="text-muted-foreground grid size-full place-items-center">
+                  <Film className="size-3.5" />
+                </span>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={item.momentThumbUrl} alt="" className="size-full object-cover" />
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                group.severity === "high"
+                  ? "bg-destructive/15 text-destructive"
+                  : "bg-accent/35 text-foreground",
+              )}
+            >
+              <AlertTriangle className="size-2.5" />
+              {count}
+            </span>
+            <p className="text-foreground truncate text-xs font-semibold">{title}</p>
+          </div>
+        </div>
+      </button>
+
+      <div className="flex shrink-0 items-center gap-1">
+        {canFixAll ? (
+          <Button
+            type="button"
+            size="xs"
+            disabled={applying}
+            className="touch-manipulation tabular-nums active:scale-[0.97]"
+            onClick={() => {
+              triggerLightHaptic();
+              onFixAll?.(group);
+            }}
+          >
+            <Sparkles className="size-3" />
+            {t("anomalyGroupFixAll", { count })}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="touch-manipulation tabular-nums active:scale-[0.97]"
+            onClick={() => {
+              triggerLightHaptic();
+              onReviewGroup(group);
+            }}
+          >
+            {t("anomalyGroupReview", { count })}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={applying}
+          className="touch-manipulation active:scale-[0.97]"
+          onClick={() => {
+            triggerLightHaptic();
+            onVerifyAll(group);
+          }}
+        >
+          <Check className="size-3" />
+          {t("anomalyGroupAllLookRight")}
+        </Button>
+      </div>
+    </motion.div>
+  );
 }
 
 export function AnomalyReviewCard({
