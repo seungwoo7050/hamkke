@@ -98,3 +98,31 @@ export function shouldShowRewindPolaroid(opts: {
 }): boolean {
   return opts.phase === "dwelling" && opts.hasActiveStop && (opts.isFullscreen || opts.isPlaying);
 }
+
+/**
+ * 모바일(< 768px) 전체화면 시어터에서는 하단 스토리 카드가 올라오므로
+ * 도착 핀과 리플이 상단 가시 영역(~40%) 중앙에 오도록 카메라 중심을 아래로 오프셋한다.
+ * 데스크톱(>= 768px) 2단 분할 레이아웃에서는 0px 오프셋을 사용한다.
+ */
+export function computeDwellingCenterOffsetPx(opts: {
+  viewportWidth: number;
+  viewportHeight: number;
+  desktopBreakpointPx?: number;
+}): number {
+  const breakpoint = opts.desktopBreakpointPx ?? 768;
+  if (opts.viewportWidth >= breakpoint || opts.viewportHeight <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(260, Math.round(opts.viewportHeight * 0.22)));
+}
+
+/**
+ * 리와인드 종료 시 리와인드가 직접 전체화면을 열었을 때만 인라인으로 복귀한다.
+ * 사용자가 먼저 수동으로 전체화면을 연 상태였다면 전체화면 지도 모드를 유지한다.
+ */
+export function resolveRewindCloseExpandedState(opts: {
+  expanded: boolean;
+  rewindAutoExpanded: boolean;
+}): boolean {
+  return opts.rewindAutoExpanded ? false : opts.expanded;
+}

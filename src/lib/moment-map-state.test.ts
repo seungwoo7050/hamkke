@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  computeDwellingCenterOffsetPx,
   isClusterPinSelected,
   resolveActiveCarousel,
   resolveInitialFocusId,
+  resolveRewindCloseExpandedState,
   shouldHandleMapSpaceShortcut,
   shouldPreservePausedDwellingCamera,
   shouldRenderStaticMapLayers,
@@ -202,6 +204,57 @@ describe("moment-map-state", () => {
           isPlaying: true,
         }),
       ).toBe(false);
+    });
+  });
+
+  describe("computeDwellingCenterOffsetPx", () => {
+    it("데스크톱(>= 768px)에서는 0px 오프셋을 반환한다", () => {
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 768, viewportHeight: 900 })).toBe(0);
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 1280, viewportHeight: 800 })).toBe(0);
+    });
+
+    it("모바일(< 768px)에서는 뷰포트 높이의 22% 반올림 값을 반환하고 최대 260px로 클램프한다", () => {
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 390, viewportHeight: 844 })).toBe(186);
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 600, viewportHeight: 1500 })).toBe(260);
+    });
+
+    it("높이가 0 이하이면 0을 반환한다", () => {
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 390, viewportHeight: 0 })).toBe(0);
+      expect(computeDwellingCenterOffsetPx({ viewportWidth: 390, viewportHeight: -100 })).toBe(0);
+    });
+
+    it("사용자 지정 desktopBreakpointPx를 존중한다", () => {
+      expect(
+        computeDwellingCenterOffsetPx({
+          viewportWidth: 800,
+          viewportHeight: 800,
+          desktopBreakpointPx: 1024,
+        }),
+      ).toBe(176);
+      expect(
+        computeDwellingCenterOffsetPx({
+          viewportWidth: 1024,
+          viewportHeight: 800,
+          desktopBreakpointPx: 1024,
+        }),
+      ).toBe(0);
+    });
+  });
+
+  describe("resolveRewindCloseExpandedState", () => {
+    it("리와인드가 자동으로 전체화면을 연 경우 닫을 때 인라인(false)으로 축소한다", () => {
+      expect(resolveRewindCloseExpandedState({ expanded: true, rewindAutoExpanded: true })).toBe(
+        false,
+      );
+    });
+
+    it("사용자가 수동으로 전체화면을 연 경우 리와인드 종료 후에도 expanded 상태를 유지한다", () => {
+      expect(resolveRewindCloseExpandedState({ expanded: true, rewindAutoExpanded: false })).toBe(
+        true,
+      );
+      expect(resolveRewindCloseExpandedState({ expanded: false, rewindAutoExpanded: false })).toBe(
+        false,
+      );
     });
   });
 });
