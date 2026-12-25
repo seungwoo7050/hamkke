@@ -1,12 +1,16 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { Prisma, type Moment as MomentRow } from "@/generated/prisma/client";
+import { getAirport } from "@/lib/airports";
+import { VISUAL_HASH_REGEX } from "@/lib/media-fingerprint";
 import { prisma } from "@/lib/prisma";
 import { type Db, FREE_TIER_LIMITS, getSpaceEntitlement, isPremiumOpen } from "@/lib/plan";
 import {
   DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   computeLocationSuggestions,
+  computeMetadataSuggestions,
 } from "@/lib/moment-location-sync";
+import { detectMetadataAnomalies } from "@/lib/moment-meta-anomaly";
 import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
 import {
   FILE_HASH_REGEX,
@@ -21,7 +25,7 @@ import {
 import { broadcastToSpace } from "@/lib/supabase/broadcast";
 import { consumeOrThrow } from "@/server/rate-limit";
 import { momentScanCheck, momentThumbBackfillCheck, uploadUrlCheck } from "@/server/request-limits";
-import { scanSpaceMissingMoments } from "@/server/moment-backfill";
+import { UNSCANNED_MISSING_WHERE, scanSpaceMissingMoments } from "@/server/moment-backfill";
 import { assertStorageAvailable, reclaimStorageIfNeeded } from "@/server/storage-quota";
 import {
   deleteThumbIfUnreferenced,
@@ -38,8 +42,13 @@ import { translator } from "@/i18n/server";
 
 const ALLOWED_TYPES = [...IMAGE_TYPES, ...VIDEO_TYPES] as const;
 
+const takenAtPrecisionSchema = z.enum(["exact", "dateOnly"]);
+const metaFieldSourceSchema = z.enum(["exif", "manual", "synced", "inferred"]);
+const visualHashesSchema = z.array(z.string().regex(VISUAL_HASH_REGEX)).max(3);
+
 const momentMetaFields = {
   takenAt: z.coerce.date().nullish(),
+  takenAtPrecision: takenAtPrecisionSchema.optional(),
   lat: z.number().min(-90).max(90).nullish(),
   lng: z.number().min(-180).max(180).nullish(),
   placeName: z.string().trim().max(100).nullish(),
@@ -57,6 +66,9 @@ const createMomentInput = z
     fileHash: fileHashSchema.optional(),
     caption: z.string().trim().max(300).optional(),
     ...momentMetaFields,
+    takenAtSource: metaFieldSourceSchema.optional(),
+    locationSource: metaFieldSourceSchema.optional(),
+    visualHashes: visualHashesSchema.optional(),
     width: z.number().int().positive().max(20_000).nullish(),
     height: z.number().int().positive().max(20_000).nullish(),
     durationSec: z.number().int().min(0).max(36_000).nullish(),
@@ -69,6 +81,9 @@ const createFromSharedHashInput = z
     thumbKey: z.string().min(1).optional(),
     caption: z.string().trim().max(300).optional(),
     ...momentMetaFields,
+    takenAtSource: metaFieldSourceSchema.optional(),
+    locationSource: metaFieldSourceSchema.optional(),
+    visualHashes: visualHashesSchema.optional(),
     width: z.number().int().positive().max(20_000).nullish(),
     height: z.number().int().positive().max(20_000).nullish(),
     durationSec: z.number().int().min(0).max(36_000).nullish(),
@@ -262,9 +277,14 @@ export const momentRouter = router({
             fileHash: input.fileHash ?? null,
             caption: input.caption || null,
             takenAt: input.takenAt ?? null,
+            takenAtPrecision: input.takenAtPrecision ?? "exact",
+            takenAtSource: input.takenAt ? (input.takenAtSource ?? "exif") : null,
             lat: input.lat ?? null,
             lng: input.lng ?? null,
             placeName: input.placeName || null,
+            locationSource:
+              input.lat != null && input.lng != null ? (input.locationSource ?? "exif") : null,
+            visualHashes: input.visualHashes ?? [],
             width: input.width ?? null,
             height: input.height ?? null,
             durationSec: input.durationSec ?? null,
@@ -340,9 +360,14 @@ export const momentRouter = router({
             fileHash: input.fileHash,
             caption: input.caption || null,
             takenAt: input.takenAt ?? null,
+            takenAtPrecision: input.takenAtPrecision ?? "exact",
+            takenAtSource: input.takenAt ? (input.takenAtSource ?? "exif") : null,
             lat: input.lat ?? null,
             lng: input.lng ?? null,
             placeName: input.placeName || null,
+            locationSource:
+              input.lat != null && input.lng != null ? (input.locationSource ?? "exif") : null,
+            visualHashes: input.visualHashes ?? [],
             width: input.width ?? null,
             height: input.height ?? null,
             durationSec: input.durationSec ?? null,
@@ -364,18 +389,38 @@ export const momentRouter = router({
   update: spaceProcedure.input(updateMomentInput).mutation(async ({ ctx, input }) => {
     const existing = await prisma.moment.findFirst({
       where: { id: input.id, spaceId: ctx.space.id },
-      select: { id: true },
+      select: { id: true, metaStatus: true, metaFlaggedFields: true },
     });
     if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
 
     const data: Prisma.MomentUpdateInput = {};
+    const clearedFields = new Set<string>();
     if (input.caption !== undefined) data.caption = input.caption || null;
-    if (input.takenAt !== undefined) data.takenAt = input.takenAt;
+    if (input.takenAt !== undefined) {
+      data.takenAt = input.takenAt;
+      data.takenAtSource = input.takenAt ? "manual" : null;
+      clearedFields.add("takenAt");
+    }
+    if (input.takenAtPrecision !== undefined) {
+      data.takenAtPrecision = input.takenAtPrecision;
+    }
     if (input.lat !== undefined || input.lng !== undefined) {
       data.lat = input.lat ?? null;
       data.lng = input.lng ?? null;
+      data.locationSource = input.lat != null && input.lng != null ? "manual" : null;
+      clearedFields.add("location");
     }
     if (input.placeName !== undefined) data.placeName = input.placeName || null;
+
+    if (existing.metaStatus === "suspect" && clearedFields.size > 0) {
+      const remainingFlags = existing.metaFlaggedFields.filter((f) => !clearedFields.has(f));
+      data.metaFlaggedFields = remainingFlags;
+      if (remainingFlags.length === 0) {
+        data.metaStatus = "verified";
+        data.metaVerifiedAt = new Date();
+        data.metaFlaggedReason = null;
+      }
+    }
 
     const updated = await prisma.moment.update({ where: { id: existing.id }, data });
     return {
@@ -391,7 +436,9 @@ export const momentRouter = router({
         cursor: z.string().nullish(),
         limit: z.number().min(1).max(50).default(20),
         sort: z.enum(["takenAt", "createdAt"]).default("takenAt"),
-        filter: z.enum(["all", "missingMeta", "withLocation"]).default("all"),
+        filter: z
+          .enum(["all", "missingMeta", "needsReview", "suspect", "withLocation"])
+          .default("all"),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -401,12 +448,17 @@ export const momentRouter = router({
           OR: [{ takenAt: null }, { lat: null }, { lng: null }],
         },
       });
-      const unscannedMissingCountPromise = prisma.moment.count({
+      const suspectMetaCountPromise = prisma.moment.count({
+        where: { spaceId: ctx.space.id, metaStatus: "suspect" },
+      });
+      const needsReviewCountPromise = prisma.moment.count({
         where: {
           spaceId: ctx.space.id,
-          metadataScannedAt: null,
-          OR: [{ takenAt: null }, { lat: null }, { lng: null }, { width: null }, { height: null }],
+          OR: [{ takenAt: null }, { lat: null }, { lng: null }, { metaStatus: "suspect" }],
         },
+      });
+      const unscannedMissingCountPromise = prisma.moment.count({
+        where: UNSCANNED_MISSING_WHERE(ctx.space.id),
       });
 
       let rows: MomentRow[];
@@ -416,9 +468,20 @@ export const momentRouter = router({
           spaceId: ctx.space.id,
           ...(input.filter === "missingMeta"
             ? { OR: [{ takenAt: null }, { lat: null }, { lng: null }] }
-            : input.filter === "withLocation"
-              ? { lat: { not: null }, lng: { not: null } }
-              : {}),
+            : input.filter === "suspect"
+              ? { metaStatus: "suspect" }
+              : input.filter === "needsReview"
+                ? {
+                    OR: [
+                      { takenAt: null },
+                      { lat: null },
+                      { lng: null },
+                      { metaStatus: "suspect" },
+                    ],
+                  }
+                : input.filter === "withLocation"
+                  ? { lat: { not: null }, lng: { not: null } }
+                  : {}),
         };
         rows = await prisma.moment.findMany({
           where,
@@ -448,14 +511,21 @@ export const momentRouter = router({
         const filterClause =
           input.filter === "missingMeta"
             ? Prisma.sql`AND ("takenAt" IS NULL OR "lat" IS NULL OR "lng" IS NULL)`
-            : input.filter === "withLocation"
-              ? Prisma.sql`AND ("lat" IS NOT NULL AND "lng" IS NOT NULL)`
-              : Prisma.empty;
+            : input.filter === "suspect"
+              ? Prisma.sql`AND "metaStatus" = 'suspect'`
+              : input.filter === "needsReview"
+                ? Prisma.sql`AND ("takenAt" IS NULL OR "lat" IS NULL OR "lng" IS NULL OR "metaStatus" = 'suspect')`
+                : input.filter === "withLocation"
+                  ? Prisma.sql`AND ("lat" IS NOT NULL AND "lng" IS NOT NULL)`
+                  : Prisma.empty;
 
         rows = await prisma.$queryRaw<MomentRow[]>(Prisma.sql`
           SELECT "id", "spaceId", "uploaderId", "mediaUrl", "thumbUrl", "thumbSize", "mediaKind",
-                 "mediaSize", "fileHash", "caption", "takenAt", "lat", "lng", "placeName", "width",
-                 "height", "durationSec", "metadataScannedAt", "thumbAttemptedAt", "createdAt"
+                 "mediaSize", "fileHash", "caption", "takenAt", "takenAtPrecision", "takenAtSource",
+                 "lat", "lng", "placeName", "locationSource", "width", "height", "durationSec",
+                 "metaStatus", "metaFlaggedFields", "metaFlaggedReason", "metaVerifiedAt",
+                 "metadataScannedAt", "metadataScanFailedAt", "thumbAttemptedAt", "visualHashes",
+                 "createdAt"
           FROM "Moment"
           WHERE "spaceId" = ${ctx.space.id}
           ${filterClause}
@@ -473,13 +543,166 @@ export const momentRouter = router({
         nextCursor = rows[rows.length - 1]?.id;
       }
 
-      const [moments, missingMetaCount, unscannedMissingCount] = await Promise.all([
-        withDownloadUrls(rows),
-        missingMetaCountPromise,
-        unscannedMissingCountPromise,
-      ]);
+      const [moments, missingMetaCount, suspectMetaCount, needsReviewCount, unscannedMissingCount] =
+        await Promise.all([
+          withDownloadUrls(rows),
+          missingMetaCountPromise,
+          suspectMetaCountPromise,
+          needsReviewCountPromise,
+          unscannedMissingCountPromise,
+        ]);
 
-      return { moments, nextCursor, missingMetaCount, unscannedMissingCount };
+      return {
+        moments,
+        nextCursor,
+        missingMetaCount,
+        suspectMetaCount,
+        needsReviewCount,
+        unscannedMissingCount,
+      };
+    }),
+
+  flagMetadata: spaceProcedure
+    .input(
+      z.object({
+        id: z.string().min(1),
+        fields: z
+          .array(z.enum(["takenAt", "location"]))
+          .min(1)
+          .max(2),
+        reason: z.string().trim().max(200).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const existing = await prisma.moment.findFirst({
+        where: { id: input.id, spaceId: ctx.space.id },
+        select: { id: true },
+      });
+      if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+
+      const uniqueFields = [...new Set(input.fields)];
+      return prisma.moment.update({
+        where: { id: existing.id },
+        data: {
+          metaStatus: "suspect",
+          metaFlaggedFields: uniqueFields,
+          metaFlaggedReason: input.reason || null,
+          metaVerifiedAt: null,
+        },
+        select: {
+          id: true,
+          metaStatus: true,
+          metaFlaggedFields: true,
+          metaFlaggedReason: true,
+        },
+      });
+    }),
+
+  verifyMetadata: spaceProcedure
+    .input(z.object({ ids: z.array(z.string().min(1)).min(1).max(100) }))
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const uniqueIds = [...new Set(input.ids)];
+      const res = await prisma.moment.updateMany({
+        where: { spaceId: ctx.space.id, id: { in: uniqueIds } },
+        data: {
+          metaStatus: "verified",
+          metaFlaggedFields: [],
+          metaFlaggedReason: null,
+          metaVerifiedAt: new Date(),
+        },
+      });
+      return { updated: res.count };
+    }),
+
+  bulkUpdate: spaceProcedure
+    .input(
+      z
+        .object({
+          ids: z.array(z.string().min(1)).min(1).max(100),
+          takenAt: z.coerce.date().nullish(),
+          takenAtPrecision: takenAtPrecisionSchema.optional(),
+          lat: z.number().min(-90).max(90).nullish(),
+          lng: z.number().min(-180).max(180).nullish(),
+          placeName: z.string().trim().max(100).nullish(),
+        })
+        .refine(latLngPaired, { message: "위도와 경도는 함께 입력해야 해요", path: ["lat"] }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const uniqueIds = [...new Set(input.ids)];
+
+      const data: Prisma.MomentUpdateManyMutationInput = {
+        metaStatus: "verified",
+        metaVerifiedAt: new Date(),
+        metaFlaggedFields: [],
+        metaFlaggedReason: null,
+      };
+      if (input.takenAt !== undefined) {
+        data.takenAt = input.takenAt;
+        data.takenAtSource = input.takenAt ? "manual" : null;
+      }
+      if (input.takenAtPrecision !== undefined) {
+        data.takenAtPrecision = input.takenAtPrecision;
+      }
+      if (input.lat !== undefined || input.lng !== undefined) {
+        data.lat = input.lat ?? null;
+        data.lng = input.lng ?? null;
+        data.locationSource = input.lat != null && input.lng != null ? "manual" : null;
+      }
+      if (input.placeName !== undefined) {
+        data.placeName = input.placeName || null;
+      }
+
+      const res = await prisma.$transaction((tx) =>
+        tx.moment.updateMany({
+          where: { spaceId: ctx.space.id, id: { in: uniqueIds } },
+          data,
+        }),
+      );
+      return { updated: res.count };
+    }),
+
+  bulkShiftTime: spaceProcedure
+    .input(
+      z.object({
+        ids: z.array(z.string().min(1)).min(1).max(100),
+        offsetMinutes: z
+          .number()
+          .int()
+          .min(-525_600)
+          .max(525_600)
+          .refine((n) => n !== 0, { message: "시간 보정 값은 0이 아니어야 해요" }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const uniqueIds = [...new Set(input.ids)];
+      const deltaMs = input.offsetMinutes * 60_000;
+      const now = new Date();
+
+      return prisma.$transaction(async (tx) => {
+        const rows = await tx.moment.findMany({
+          where: { spaceId: ctx.space.id, id: { in: uniqueIds }, takenAt: { not: null } },
+          select: { id: true, takenAt: true },
+        });
+        for (const row of rows) {
+          if (!row.takenAt) continue;
+          await tx.moment.update({
+            where: { id: row.id },
+            data: {
+              takenAt: new Date(row.takenAt.getTime() + deltaMs),
+              takenAtSource: "manual",
+              metaStatus: "verified",
+              metaVerifiedAt: now,
+              metaFlaggedFields: [],
+              metaFlaggedReason: null,
+            },
+          });
+        }
+        return { updated: rows.length };
+      });
     }),
 
   // 기존 R2 원본에서 EXIF/MP4 메타데이터를 Range 읽기로 1회 추출해 빈 필드를 채운다.
@@ -653,6 +876,452 @@ export const momentRouter = router({
       });
     }),
 
+  // 통합 메타데이터 정리함: 이상치 탐지 + 양방향 위치·날짜·시각 해시 추천.
+  reviewOverview: spaceProcedure
+    .input(
+      z
+        .object({
+          windowMinutes: z
+            .union([z.literal(30), z.literal(60), z.literal(180)])
+            .default(DEFAULT_LOCATION_SYNC_WINDOW_MINUTES),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const windowMinutes = input?.windowMinutes ?? DEFAULT_LOCATION_SYNC_WINDOW_MINUTES;
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60_000);
+
+      const [rows, flightRows, meetupPins, members] = await Promise.all([
+        prisma.moment.findMany({
+          where: { spaceId: ctx.space.id },
+          select: {
+            id: true,
+            uploaderId: true,
+            mediaUrl: true,
+            thumbUrl: true,
+            mediaKind: true,
+            takenAt: true,
+            takenAtPrecision: true,
+            lat: true,
+            lng: true,
+            placeName: true,
+            createdAt: true,
+            metaStatus: true,
+            metaFlaggedFields: true,
+            metaFlaggedReason: true,
+            metaVerifiedAt: true,
+            visualHashes: true,
+          },
+        }),
+        prisma.flight.findMany({
+          where: { spaceId: ctx.space.id, status: { not: "cancelled" } },
+          select: {
+            travelerId: true,
+            fromIata: true,
+            toIata: true,
+            scheduledDepartureAt: true,
+            scheduledArrivalAt: true,
+            actualDepartureAt: true,
+            actualArrivalAt: true,
+          },
+        }),
+        prisma.meetupPin.findMany({
+          where: { spaceId: ctx.space.id },
+          select: { id: true, lat: true, lng: true, label: true, date: true },
+        }),
+        prisma.user.findMany({
+          where: { spaceId: ctx.space.id },
+          select: { id: true, timezone: true },
+        }),
+      ]);
+
+      const memberIds = members.map((m) => m.id);
+      const pings =
+        memberIds.length > 0
+          ? await prisma.locationPing.findMany({
+              where: { userId: { in: memberIds }, capturedAt: { gte: sevenDaysAgo } },
+              select: { userId: true, lat: true, lng: true, accuracy: true, capturedAt: true },
+            })
+          : [];
+
+      const timeZone =
+        members.find((m) => m.id === ctx.session.user.id)?.timezone?.trim() || "Asia/Seoul";
+      const hasAnyLocatedMoments = rows.some((r) => r.lat !== null && r.lng !== null);
+
+      const flightsForAnomaly = flightRows.map((f) => ({
+        travelerId: f.travelerId,
+        departureAt: f.actualDepartureAt ?? f.scheduledDepartureAt,
+        arrivalAt: f.actualArrivalAt ?? f.scheduledArrivalAt,
+      }));
+      const flightsForSuggestion = flightRows.flatMap((f) => {
+        const from = getAirport(f.fromIata, ctx.locale ?? "ko");
+        const to = getAirport(f.toIata, ctx.locale ?? "ko");
+        if (!from || !to) return [];
+        return [
+          {
+            travelerId: f.travelerId,
+            departureAt: f.actualDepartureAt ?? f.scheduledDepartureAt,
+            arrivalAt: f.actualArrivalAt ?? f.scheduledArrivalAt,
+            fromLat: from.lat,
+            fromLng: from.lng,
+            toLat: to.lat,
+            toLng: to.lng,
+          },
+        ];
+      });
+
+      const anomalyMap = detectMetadataAnomalies({
+        moments: rows,
+        flights: flightsForAnomaly,
+      });
+
+      const matchedSuggestions = computeMetadataSuggestions({
+        moments: rows,
+        pings,
+        meetupPins,
+        flights: flightsForSuggestion,
+        windowMinutes,
+        timeZone,
+      });
+
+      const rowById = new Map(rows.map((r) => [r.id, r]));
+      const keysToSign = new Set<string>();
+      for (const momentId of anomalyMap.keys()) {
+        const r = rowById.get(momentId);
+        if (r) keysToSign.add(r.thumbUrl ?? r.mediaUrl);
+      }
+      for (const s of matchedSuggestions) {
+        const target = rowById.get(s.momentId);
+        if (target) keysToSign.add(target.thumbUrl ?? target.mediaUrl);
+        if (s.anchorId) {
+          const anchor = rowById.get(s.anchorId);
+          if (anchor) keysToSign.add(anchor.thumbUrl ?? anchor.mediaUrl);
+        }
+      }
+
+      const signedMap = new Map<string, string>();
+      await Promise.all(
+        [...keysToSign].map(async (key) => {
+          signedMap.set(key, await createDownloadUrl(key));
+        }),
+      );
+
+      const anomalies = [...anomalyMap.entries()].flatMap(([momentId, items]) => {
+        const row = rowById.get(momentId);
+        if (!row) return [];
+        return [
+          {
+            momentId,
+            momentThumbUrl: signedMap.get(row.thumbUrl ?? row.mediaUrl) ?? "",
+            momentKind: row.mediaKind,
+            momentTakenAt: row.takenAt,
+            momentTakenAtPrecision: row.takenAtPrecision,
+            momentLat: row.lat,
+            momentLng: row.lng,
+            momentPlaceName: row.placeName,
+            momentUploaderId: row.uploaderId,
+            items,
+          },
+        ];
+      });
+
+      const suggestions = matchedSuggestions.flatMap((s) => {
+        const target = rowById.get(s.momentId);
+        if (!target) return [];
+        const anchor = s.anchorId ? rowById.get(s.anchorId) : undefined;
+        return [
+          {
+            ...s,
+            momentThumbUrl: signedMap.get(target.thumbUrl ?? target.mediaUrl) ?? "",
+            momentKind: target.mediaKind,
+            momentTakenAt: target.takenAt,
+            momentTakenAtPrecision: target.takenAtPrecision,
+            momentLat: target.lat,
+            momentLng: target.lng,
+            momentPlaceName: target.placeName,
+            momentUploaderId: target.uploaderId,
+            anchorThumbUrl: anchor
+              ? (signedMap.get(anchor.thumbUrl ?? anchor.mediaUrl) ?? "")
+              : null,
+            anchorKind: anchor ? anchor.mediaKind : null,
+            anchorTakenAt: anchor ? anchor.takenAt : null,
+          },
+        ];
+      });
+
+      return { windowMinutes, hasAnyLocatedMoments, anomalies, suggestions };
+    }),
+
+  // 단건 편집 Drawer용 경량 추천: 대상 항목이 정상 메타데이터면 즉시 null 반환(전체 스페이스·R2 서명 폭주 방지).
+  suggestionsForOne: spaceProcedure
+    .input(
+      z.object({
+        momentId: z.string().min(1),
+        windowMinutes: z
+          .union([z.literal(30), z.literal(60), z.literal(180)])
+          .default(DEFAULT_LOCATION_SYNC_WINDOW_MINUTES),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const target = await prisma.moment.findFirst({
+        where: { id: input.momentId, spaceId: ctx.space.id },
+        select: {
+          id: true,
+          uploaderId: true,
+          takenAt: true,
+          takenAtPrecision: true,
+          lat: true,
+          lng: true,
+          placeName: true,
+          createdAt: true,
+          metaStatus: true,
+          metaFlaggedFields: true,
+          visualHashes: true,
+        },
+      });
+      if (!target) return { suggestion: null };
+
+      const needsReview =
+        target.takenAt === null ||
+        target.lat === null ||
+        target.lng === null ||
+        target.metaStatus === "suspect";
+      if (!needsReview) return { suggestion: null };
+
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60_000);
+      const [rows, flightRows, meetupPins, members, pings] = await Promise.all([
+        prisma.moment.findMany({
+          where: { spaceId: ctx.space.id, metaStatus: { not: "suspect" } },
+          select: {
+            id: true,
+            uploaderId: true,
+            mediaUrl: true,
+            thumbUrl: true,
+            mediaKind: true,
+            takenAt: true,
+            takenAtPrecision: true,
+            lat: true,
+            lng: true,
+            placeName: true,
+            createdAt: true,
+            metaStatus: true,
+            metaFlaggedFields: true,
+            visualHashes: true,
+          },
+        }),
+        prisma.flight.findMany({
+          where: { spaceId: ctx.space.id, status: { not: "cancelled" } },
+          select: {
+            travelerId: true,
+            fromIata: true,
+            toIata: true,
+            scheduledDepartureAt: true,
+            scheduledArrivalAt: true,
+            actualDepartureAt: true,
+            actualArrivalAt: true,
+          },
+        }),
+        prisma.meetupPin.findMany({
+          where: { spaceId: ctx.space.id },
+          select: { id: true, lat: true, lng: true, label: true, date: true },
+        }),
+        prisma.user.findMany({
+          where: { spaceId: ctx.space.id },
+          select: { id: true, timezone: true },
+        }),
+        prisma.locationPing.findMany({
+          where: { userId: target.uploaderId, capturedAt: { gte: sevenDaysAgo } },
+          select: { userId: true, lat: true, lng: true, accuracy: true, capturedAt: true },
+        }),
+      ]);
+
+      const timeZone =
+        members.find((m) => m.id === ctx.session.user.id)?.timezone?.trim() || "Asia/Seoul";
+      const flightsForSuggestion = flightRows.flatMap((f) => {
+        const from = getAirport(f.fromIata, ctx.locale ?? "ko");
+        const to = getAirport(f.toIata, ctx.locale ?? "ko");
+        if (!from || !to) return [];
+        return [
+          {
+            travelerId: f.travelerId,
+            departureAt: f.actualDepartureAt ?? f.scheduledDepartureAt,
+            arrivalAt: f.actualArrivalAt ?? f.scheduledArrivalAt,
+            fromLat: from.lat,
+            fromLng: from.lng,
+            toLat: to.lat,
+            toLng: to.lng,
+          },
+        ];
+      });
+
+      const allMoments = rows.some((r) => r.id === target.id) ? rows : [...rows, target];
+      const matched = computeMetadataSuggestions({
+        moments: allMoments,
+        pings,
+        meetupPins,
+        flights: flightsForSuggestion,
+        windowMinutes: input.windowMinutes,
+        timeZone,
+        targetMomentIds: new Set([target.id]),
+      });
+
+      const top = matched[0];
+      if (!top) return { suggestion: null };
+
+      const anchor = top.anchorId ? rows.find((r) => r.id === top.anchorId) : undefined;
+      const anchorThumbUrl = anchor
+        ? await createDownloadUrl(anchor.thumbUrl ?? anchor.mediaUrl)
+        : null;
+
+      return {
+        suggestion: {
+          ...top,
+          anchorThumbUrl,
+          anchorKind: anchor ? anchor.mediaKind : null,
+          anchorTakenAt: anchor ? anchor.takenAt : null,
+        },
+      };
+    }),
+
+  applyMetadataSuggestions: spaceProcedure
+    .input(
+      z.object({
+        items: z
+          .array(
+            z
+              .object({
+                momentId: z.string().min(1),
+                anchorId: z.string().min(1).nullish(),
+                suggestedTakenAt: z.coerce.date().nullish(),
+                suggestedTakenAtPrecision: takenAtPrecisionSchema.optional(),
+                suggestedLat: z.number().min(-90).max(90).nullish(),
+                suggestedLng: z.number().min(-180).max(180).nullish(),
+                suggestedPlaceName: z.string().trim().max(100).nullish(),
+                source: z.enum(["synced", "inferred"]).default("synced"),
+                allowOverwrite: z.boolean().default(false),
+              })
+              .refine((v) => (v.suggestedLat == null) === (v.suggestedLng == null), {
+                message: "위도와 경도는 함께 입력해야 해요",
+                path: ["suggestedLat"],
+              }),
+          )
+          .min(1)
+          .max(100),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+
+      const deduped = new Map<string, (typeof input.items)[number]>();
+      for (const item of input.items) {
+        if (!deduped.has(item.momentId)) deduped.set(item.momentId, item);
+      }
+
+      const targetIds = [...deduped.keys()];
+      const anchorIds = [
+        ...new Set([...deduped.values()].flatMap((it) => (it.anchorId ? [it.anchorId] : []))),
+      ];
+
+      return prisma.$transaction(async (tx) => {
+        const [targets, anchors] = await Promise.all([
+          tx.moment.findMany({
+            where: { spaceId: ctx.space.id, id: { in: targetIds } },
+            select: {
+              id: true,
+              takenAt: true,
+              lat: true,
+              lng: true,
+              placeName: true,
+              metaStatus: true,
+              metaFlaggedFields: true,
+            },
+          }),
+          anchorIds.length > 0
+            ? tx.moment.findMany({
+                where: { spaceId: ctx.space.id, id: { in: anchorIds } },
+                select: { id: true, takenAt: true, lat: true, lng: true, placeName: true },
+              })
+            : Promise.resolve([]),
+        ]);
+
+        const targetById = new Map(targets.map((t) => [t.id, t]));
+        const anchorById = new Map(anchors.map((a) => [a.id, a]));
+
+        let applied = 0;
+        let skipped = 0;
+
+        for (const [momentId, item] of deduped) {
+          if (item.anchorId && item.anchorId === momentId) {
+            skipped++;
+            continue;
+          }
+          const target = targetById.get(momentId);
+          if (!target) {
+            skipped++;
+            continue;
+          }
+          if (item.anchorId && !anchorById.has(item.anchorId)) {
+            // anchorId가 명시됐는데 같은 스페이스에 없으면 타 스페이스 차단
+            const isMeetupPin = await tx.meetupPin.findFirst({
+              where: { id: item.anchorId, spaceId: ctx.space.id },
+              select: { id: true },
+            });
+            if (!isMeetupPin) {
+              skipped++;
+              continue;
+            }
+          }
+
+          const anchor = item.anchorId ? anchorById.get(item.anchorId) : undefined;
+          const nextLat = item.suggestedLat ?? anchor?.lat ?? null;
+          const nextLng = item.suggestedLng ?? anchor?.lng ?? null;
+          const nextPlace = item.suggestedPlaceName ?? anchor?.placeName ?? null;
+          const nextTakenAt = item.suggestedTakenAt ?? null;
+
+          const canOverwrite = item.allowOverwrite && target.metaStatus === "suspect";
+          const data: Prisma.MomentUpdateInput = {};
+          const clearedFlags = new Set<string>();
+
+          if (nextLat !== null && nextLng !== null && (target.lat === null || canOverwrite)) {
+            data.lat = nextLat;
+            data.lng = nextLng;
+            data.locationSource = item.source;
+            if (!target.placeName || canOverwrite) {
+              data.placeName = nextPlace || null;
+            }
+            clearedFlags.add("location");
+          }
+
+          if (nextTakenAt !== null && (target.takenAt === null || canOverwrite)) {
+            data.takenAt = nextTakenAt;
+            data.takenAtPrecision = item.suggestedTakenAtPrecision ?? "exact";
+            data.takenAtSource = item.source;
+            clearedFlags.add("takenAt");
+          }
+
+          if (clearedFlags.size === 0) {
+            skipped++;
+            continue;
+          }
+
+          if (target.metaStatus === "suspect") {
+            const remaining = target.metaFlaggedFields.filter((f) => !clearedFlags.has(f));
+            data.metaFlaggedFields = remaining;
+            if (remaining.length === 0) {
+              data.metaStatus = "verified";
+              data.metaVerifiedAt = new Date();
+              data.metaFlaggedReason = null;
+            }
+          }
+
+          await tx.moment.update({ where: { id: target.id }, data });
+          applied++;
+        }
+
+        return { applied, skipped };
+      });
+    }),
+
   // 미디어맵 및 촬영일 순 동선 표시용 - 지도에 필요한 경량 컬럼만 시간 오름차순으로 돌려준다.
   mapPoints: spaceProcedure.query(async ({ ctx }) => {
     type MapMomentRow = Pick<
@@ -664,14 +1333,19 @@ export const momentRouter = router({
       | "mediaKind"
       | "caption"
       | "takenAt"
+      | "takenAtPrecision"
       | "lat"
       | "lng"
       | "placeName"
+      | "metaStatus"
+      | "metaFlaggedFields"
+      | "metaFlaggedReason"
       | "createdAt"
     >;
     const rows = await prisma.$queryRaw<MapMomentRow[]>(Prisma.sql`
       SELECT "id", "uploaderId", "mediaUrl", "thumbUrl", "mediaKind",
-             "caption", "takenAt", "lat", "lng", "placeName", "createdAt"
+             "caption", "takenAt", "takenAtPrecision", "lat", "lng", "placeName",
+             "metaStatus", "metaFlaggedFields", "metaFlaggedReason", "createdAt"
       FROM "Moment"
       WHERE "spaceId" = ${ctx.space.id}
         AND "lat" IS NOT NULL

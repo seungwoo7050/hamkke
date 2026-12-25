@@ -878,4 +878,179 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
       expect(deleteMock).toHaveBeenCalledWith(sharedThumbKey);
     });
   });
+
+  describe("메타데이터 신고·확인·일괄수정·시간보정·통합 추천(flag/verify/bulk/reviewOverview/suggestionsForOne)", () => {
+    it("flagMetadata·verifyMetadata·needsReview/suspect 필터·bulkUpdate·bulkShiftTime이 동작한다", async () => {
+      const caller = await callerFor(userAId);
+      const [m1, m2, m3] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/rev-1.jpg`,
+            takenAt: new Date("2026-08-10T14:00:00.000Z"),
+            lat: 37.5665,
+            lng: 126.978,
+            placeName: "서울",
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/rev-2.jpg`,
+            takenAt: new Date("2026-08-10T15:00:00.000Z"),
+            lat: null,
+            lng: null,
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/rev-3.jpg`,
+            takenAt: new Date("2026-08-11T05:00:00.000Z"),
+            lat: 37.55,
+            lng: 126.99,
+          },
+        }),
+      ]);
+
+      // m1을 날짜 오기입으로 신고
+      const flagged = await caller.moment.flagMetadata({
+        id: m1.id,
+        fields: ["takenAt"],
+        reason: "9시간 밀림",
+      });
+      expect(flagged.metaStatus).toBe("suspect");
+      expect(flagged.metaFlaggedFields).toEqual(["takenAt"]);
+
+      // needsReview = missingMeta(m2) + suspect(m1) = 2건, suspect = 1건
+      const needsReview = await caller.moment.list({ filter: "needsReview" });
+      expect(needsReview.missingMetaCount).toBe(1);
+      expect(needsReview.suspectMetaCount).toBe(1);
+      expect(needsReview.needsReviewCount).toBe(2);
+      expect(needsReview.moments.map((m) => m.id).sort()).toEqual([m1.id, m2.id].sort());
+
+      const suspectOnly = await caller.moment.list({ filter: "suspect" });
+      expect(suspectOnly.moments.map((m) => m.id)).toEqual([m1.id]);
+
+      // bulkShiftTime으로 m1의 촬영 시각을 -9시간(-540분) 보정 -> verified 승격
+      const shifted = await caller.moment.bulkShiftTime({
+        ids: [m1.id],
+        offsetMinutes: -540,
+      });
+      expect(shifted.updated).toBe(1);
+      const m1AfterShift = await prisma.moment.findUniqueOrThrow({ where: { id: m1.id } });
+      expect(m1AfterShift.takenAt?.toISOString()).toBe("2026-08-10T05:00:00.000Z");
+      expect(m1AfterShift.metaStatus).toBe("verified");
+      expect(m1AfterShift.takenAtSource).toBe("manual");
+      expect(m1AfterShift.metaFlaggedFields).toEqual([]);
+
+      // bulkUpdate로 m2의 위치 일괄 지정
+      const bulked = await caller.moment.bulkUpdate({
+        ids: [m2.id],
+        lat: 37.5446,
+        lng: 127.056,
+        placeName: "성수 카페",
+      });
+      expect(bulked.updated).toBe(1);
+      const m2AfterBulk = await prisma.moment.findUniqueOrThrow({ where: { id: m2.id } });
+      expect(m2AfterBulk.lat).toBe(37.5446);
+      expect(m2AfterBulk.locationSource).toBe("manual");
+      expect(m2AfterBulk.metaStatus).toBe("verified");
+
+      // verifyMetadata로 m3 확인 완료 처리
+      const verified = await caller.moment.verifyMetadata({ ids: [m3.id] });
+      expect(verified.updated).toBe(1);
+      const m3AfterVerify = await prisma.moment.findUniqueOrThrow({ where: { id: m3.id } });
+      expect(m3AfterVerify.metaStatus).toBe("verified");
+      expect(m3AfterVerify.metaVerifiedAt).not.toBeNull();
+    });
+
+    it("suggestionsForOne은 정상 항목이면 null을 돌려주고, suspect 항목에 대해 allowOverwrite=true일 때만 덮어쓴다", async () => {
+      const caller = await callerFor(userAId);
+      const [validAnchor, suspectTarget] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/anchor-valid.jpg`,
+            takenAt: new Date("2026-09-01T05:00:00.000Z"),
+            lat: 37.5446,
+            lng: 127.056,
+            placeName: "성수동",
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/target-suspect.jpg`,
+            takenAt: new Date("2026-09-01T05:10:00.000Z"),
+            lat: 35.1796, // 잘못된 부산 좌표로 신고됨
+            lng: 129.0756,
+            placeName: "잘못된 부산",
+            metaStatus: "suspect",
+            metaFlaggedFields: ["location"],
+          },
+        }),
+      ]);
+
+      // 정상 항목은 즉시 null 반환
+      const validOne = await caller.moment.suggestionsForOne({ momentId: validAnchor.id });
+      expect(validOne.suggestion).toBeNull();
+
+      // suspect 항목은 성수동 위치 덮어쓰기 추천을 반환
+      const suspectOne = await caller.moment.suggestionsForOne({ momentId: suspectTarget.id });
+      expect(suspectOne.suggestion).toMatchObject({
+        momentId: suspectTarget.id,
+        anchorId: validAnchor.id,
+        isOverwrite: true,
+        suggestedPlaceName: "성수동",
+      });
+
+      // reviewOverview에도 동일 추천이 포함된다
+      const overview = await caller.moment.reviewOverview({ windowMinutes: 60 });
+      expect(overview.suggestions.some((s) => s.momentId === suspectTarget.id)).toBe(true);
+
+      // allowOverwrite=false(기본)이면 기존 좌표가 있는 suspect 항목을 덮어쓰지 않는다.
+      const dryApply = await caller.moment.applyMetadataSuggestions({
+        items: [
+          {
+            momentId: suspectTarget.id,
+            anchorId: validAnchor.id,
+            suggestedLat: validAnchor.lat,
+            suggestedLng: validAnchor.lng,
+            suggestedPlaceName: validAnchor.placeName,
+          },
+        ],
+      });
+      expect(dryApply).toEqual({ applied: 0, skipped: 1 });
+
+      // allowOverwrite=true면 suspect 항목을 덮어쓰고 verified로 승격한다.
+      const realApply = await caller.moment.applyMetadataSuggestions({
+        items: [
+          {
+            momentId: suspectTarget.id,
+            anchorId: validAnchor.id,
+            suggestedLat: validAnchor.lat,
+            suggestedLng: validAnchor.lng,
+            suggestedPlaceName: validAnchor.placeName,
+            allowOverwrite: true,
+          },
+        ],
+      });
+      expect(realApply).toEqual({ applied: 1, skipped: 0 });
+
+      const updatedTarget = await prisma.moment.findUniqueOrThrow({
+        where: { id: suspectTarget.id },
+      });
+      expect(updatedTarget.lat).toBe(37.5446);
+      expect(updatedTarget.placeName).toBe("성수동");
+      expect(updatedTarget.locationSource).toBe("synced");
+      expect(updatedTarget.metaStatus).toBe("verified");
+      expect(updatedTarget.metaFlaggedFields).toEqual([]);
+    });
+  });
 });
