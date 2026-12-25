@@ -5,8 +5,6 @@ import L, { latLngBounds } from "leaflet";
 import {
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Crosshair,
   Film,
   Maximize2,
@@ -34,6 +32,7 @@ import {
   useReducedMotionSafe,
 } from "@/lib/motion";
 import {
+  computeDwellingCenterOffsetPx,
   shouldPreservePausedDwellingCamera,
   shouldShowRewindPolaroid,
 } from "@/lib/moment-map-state";
@@ -173,6 +172,34 @@ function createArrivalRippleIcon(): L.DivIcon {
     iconSize: [28, 28],
     iconAnchor: [14, 14],
   });
+}
+
+function computeShiftedCenterForDwelling(
+  map: L.Map,
+  latLng: [number, number],
+  zoom: number,
+): L.LatLngExpression {
+  if (typeof window === "undefined") return latLng;
+  const offsetY = computeDwellingCenterOffsetPx({
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+  });
+  if (offsetY <= 0) return latLng;
+  const projected = map.project(latLng, zoom);
+  return map.unproject(L.point(projected.x, projected.y + offsetY), zoom);
+}
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return isDesktop;
 }
 
 export function RewindImperativeLayer({
@@ -319,7 +346,12 @@ export function RewindImperativeLayer({
         phase === "traveling" && pausedLatLngRef.current
           ? { lat: pausedLatLngRef.current[0], lng: pausedLatLngRef.current[1] }
           : stop
-            ? { lat: stop.lat, lng: stop.lng }
+            ? (() => {
+                const shifted = L.latLng(
+                  computeShiftedCenterForDwelling(map, [stop.lat, stop.lng], map.getZoom()),
+                );
+                return { lat: shifted.lat, lng: shifted.lng };
+              })()
             : null;
       if (!anchor) return;
       const c = map.getCenter();
@@ -340,17 +372,18 @@ export function RewindImperativeLayer({
   useEffect(() => {
     if (recenterNonce === 0 || phase === "idle" || phase === "recap") return;
     const stop = trip.stops[stopIndex];
-    const target: [number, number] | null =
+    const targetZoom = Math.max(map.getZoom(), 13);
+    const target: L.LatLngExpression | null =
       phase === "traveling" && pausedLatLngRef.current
         ? pausedLatLngRef.current
         : stop
-          ? [stop.lat, stop.lng]
+          ? computeShiftedCenterForDwelling(map, [stop.lat, stop.lng], targetZoom)
           : null;
     if (!target) return;
 
     initialPausedDwellKeyRef.current = null;
     programmaticMoveRef.current = true;
-    map.flyTo(target, Math.max(map.getZoom(), 13), {
+    map.flyTo(target, targetZoom, {
       duration: reduced ? 0 : 0.45,
       animate: !reduced,
     });
@@ -453,11 +486,16 @@ export function RewindImperativeLayer({
         }).addTo(map);
       }
 
+      const targetZoom = Math.max(map.getZoom(), 13);
       programmaticMoveRef.current = true;
-      map.flyTo([stop.lat, stop.lng], Math.max(map.getZoom(), 13), {
-        duration: reduced ? 0 : 0.55,
-        animate: !reduced,
-      });
+      map.flyTo(
+        computeShiftedCenterForDwelling(map, [stop.lat, stop.lng], targetZoom),
+        targetZoom,
+        {
+          duration: reduced ? 0 : 0.55,
+          animate: !reduced,
+        },
+      );
       const timer = setTimeout(() => {
         programmaticMoveRef.current = false;
       }, 650);
@@ -508,7 +546,10 @@ export function RewindImperativeLayer({
       const targetMoment = stop.moments.find((m) => m.id === inspectMomentId);
       if (targetMoment) {
         programmaticMoveRef.current = true;
-        map.panTo([targetMoment.lat, targetMoment.lng], { animate: !reduced });
+        map.panTo(
+          computeShiftedCenterForDwelling(map, [targetMoment.lat, targetMoment.lng], map.getZoom()),
+          { animate: !reduced },
+        );
         const timer = setTimeout(() => {
           programmaticMoveRef.current = false;
         }, 350);
@@ -654,6 +695,7 @@ function TripSwitcherPopover({
   tripIndex,
   timeZone,
   isFullscreen,
+  direction = "up",
   onOpen,
   onSelectTrip,
 }: {
@@ -661,6 +703,7 @@ function TripSwitcherPopover({
   tripIndex: number;
   timeZone: string;
   isFullscreen: boolean;
+  direction?: "up" | "down";
   onOpen?: () => void;
   onSelectTrip: (idx: number) => void;
 }) {
@@ -706,7 +749,10 @@ function TripSwitcherPopover({
           if (!open) onOpen?.();
           setOpen((v) => !v);
         }}
-        className="text-foreground bg-muted/75 hover:bg-muted inline-flex max-w-32 touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-all active:scale-[0.97]"
+        className={cn(
+          "text-foreground bg-muted/75 hover:bg-muted inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-all active:scale-[0.97]",
+          direction === "down" ? "max-w-44" : "max-w-32",
+        )}
       >
         <span className="truncate">{activeLabel}</span>
         <ChevronDown
@@ -719,12 +765,23 @@ function TripSwitcherPopover({
           <motion.div
             role="listbox"
             aria-label={t("rewindTripSelector")}
-            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+            initial={
+              reduced
+                ? { opacity: 0 }
+                : { opacity: 0, y: direction === "down" ? -6 : 6, scale: 0.96 }
+            }
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+            exit={
+              reduced
+                ? { opacity: 0 }
+                : { opacity: 0, y: direction === "down" ? -6 : 6, scale: 0.96 }
+            }
             transition={SPRING_SNAPPY}
             className={cn(
-              "bg-background/94 border-border/80 chat-scrollbar absolute bottom-full left-0 z-20 mb-2 origin-bottom-left overflow-y-auto rounded-2xl border p-1.5 shadow-[0_12px_32px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+              "bg-background/94 border-border/80 chat-scrollbar absolute left-0 z-20 overflow-y-auto rounded-2xl border p-1.5 shadow-[0_12px_32px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+              direction === "down"
+                ? "top-full mt-2 origin-top-left"
+                : "bottom-full mb-2 origin-bottom-left",
               isFullscreen ? "max-h-60 w-64" : "max-h-36 w-56",
             )}
           >
@@ -791,11 +848,12 @@ function StopPolaroidCard({
   cardIndex,
   overrideMomentId,
   timeZone,
-  isFullscreen,
   isPlaying,
   speed,
+  variant,
+  allowVideo,
+  flashNonce = 0,
   onCardIndexChange,
-  onAdvanceNext,
   onManualInteract,
   onOpenMoment,
 }: {
@@ -804,11 +862,12 @@ function StopPolaroidCard({
   cardIndex: number;
   overrideMomentId?: string | null;
   timeZone: string;
-  isFullscreen: boolean;
   isPlaying: boolean;
   speed: RewindSpeed;
+  variant: "mobile" | "desktop";
+  allowVideo: boolean;
+  flashNonce?: number;
   onCardIndexChange: (nextIdx: number) => void;
-  onAdvanceNext: () => void;
   onManualInteract: () => void;
   onOpenMoment: (stop: TripStop, momentId: string) => void;
 }) {
@@ -830,22 +889,12 @@ function StopPolaroidCard({
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const didSwipeRef = useRef(false);
 
-  // 적응형 머무름 타이머 (재생 중일 때만 다음 컷 또는 다음 구간으로 자동 진행)
-  useEffect(() => {
-    if (!isPlaying || highlights.length === 0) return;
-    const timer = setTimeout(() => {
-      if (safeIdx < highlights.length - 1) {
-        onCardIndexChange(safeIdx + 1);
-      } else {
-        onAdvanceNext();
-      }
-    }, slotMs);
-    return () => clearTimeout(timer);
-  }, [isPlaying, safeIdx, highlights.length, slotMs, onCardIndexChange, onAdvanceNext]);
-
-  const tiltDeg = reduced ? 0 : stopIdx % 2 === 0 ? -1.4 : 1.4;
-  const upcoming1 = safeIdx + 1 < highlights.length ? highlights[safeIdx + 1] : null;
-  const upcoming2 = safeIdx + 2 < highlights.length ? highlights[safeIdx + 2] : null;
+  const isMobile = variant === "mobile";
+  const tiltDeg = !isMobile || reduced ? 0 : stopIdx % 2 === 0 ? -1.4 : 1.4;
+  const upcoming1 =
+    isMobile && !reduced && safeIdx + 1 < highlights.length ? highlights[safeIdx + 1] : null;
+  const upcoming2 =
+    isMobile && !reduced && safeIdx + 2 < highlights.length ? highlights[safeIdx + 2] : null;
 
   const stepCut = (delta: number) => {
     if (highlights.length <= 1) return;
@@ -856,189 +905,37 @@ function StopPolaroidCard({
     onCardIndexChange(next);
   };
 
-  if (!isFullscreen) {
-    const stopPrec = stop.coverMoment.takenAt
-      ? (stop.coverMoment.takenAtPrecision ?? "exact")
-      : "exact";
-    const stopDateLabel = fmt.ymd(momentYmd(new Date(stop.startAt), stopPrec, timeZone), {
-      year: true,
-    });
-
-    return (
-      <motion.div
-        key={stop.id}
-        initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.97 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
-        transition={SPRING_SNAPPY}
-        className="bg-background/95 border-border/80 relative mx-auto mb-1.5 w-full max-w-md rounded-2xl border p-1.5 shadow-[0_12px_28px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl"
-        onPointerDown={(e) => {
-          swipeStartRef.current = { x: e.clientX, y: e.clientY };
-          didSwipeRef.current = false;
-        }}
-        onPointerUp={(e) => {
-          const start = swipeStartRef.current;
-          swipeStartRef.current = null;
-          if (!start) return;
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
-          if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
-            didSwipeRef.current = true;
-            stepCut(dx < 0 ? 1 : -1);
-          }
-        }}
-      >
-        {highlights.length > 1 && (
-          <div aria-hidden className="mb-1 flex items-center gap-1 px-0.5">
-            {highlights.map((h, idx) => {
-              const done = idx < safeIdx;
-              const active = idx === safeIdx;
-              return (
-                <div key={h.id} className="bg-muted h-[2px] flex-1 overflow-hidden rounded-full">
-                  {done ? (
-                    <div className="bg-ember size-full rounded-full" />
-                  ) : active ? (
-                    <div
-                      key={`${stop.id}-${h.id}-${safeIdx}`}
-                      style={{
-                        animationDuration: `${slotMs}ms`,
-                        animationPlayState: isPlaying ? "running" : "paused",
-                      }}
-                      className="rewind-story-fill bg-ember size-full rounded-full"
-                    />
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              if (didSwipeRef.current) {
-                didSwipeRef.current = false;
-                return;
-              }
-              onManualInteract();
-              onOpenMoment(stop, activeMoment.id);
-            }}
-            aria-label={activeMoment.caption ?? t("viewOriginal")}
-            className="bg-muted relative size-14 shrink-0 touch-manipulation overflow-hidden rounded-lg ring-1 ring-black/8 ring-inset active:scale-[0.98] dark:ring-white/12"
-          >
-            {activeMoment.mediaKind === "video" && isPlaying ? (
-              <video
-                src={activeMoment.mediaUrl}
-                poster={activeMoment.thumbUrl ?? undefined}
-                muted
-                playsInline
-                autoPlay
-                loop
-                className="size-full object-cover"
-              />
-            ) : thumbSrc ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={thumbSrc}
-                alt={activeMoment.caption ?? t("altDefault")}
-                decoding="async"
-                style={
-                  !reduced ? { animationPlayState: isPlaying ? "running" : "paused" } : undefined
-                }
-                className={cn(
-                  "size-full object-cover",
-                  !reduced && isPlaying && "rewind-ken-burns",
-                )}
-              />
-            ) : (
-              <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
-                <Film className="size-4 opacity-80" />
-              </span>
-            )}
-            {highlights.length > 1 && (
-              <span className="pointer-events-none absolute right-1 bottom-1 rounded-full bg-zinc-900/75 px-1 py-0.5 text-[9px] font-semibold text-zinc-50 tabular-nums">
-                {safeIdx + 1}/{highlights.length}
-              </span>
-            )}
-          </button>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <p className="text-foreground truncate text-xs font-semibold">
-                {stop.placeName ?? stopDateLabel}
-              </p>
-              {stop.isTogether && (
-                <span
-                  title={t("rewindTogether")}
-                  className="bg-glow/35 text-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                >
-                  <span className="bg-ember inline-block size-1.5 rounded-full" />
-                  <span className="bg-dusk-ink inline-block size-1.5 rounded-full" />
-                </span>
-              )}
-            </div>
-            <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
-              {activeMoment.caption?.trim() || stopDateLabel}
-            </p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-0.5">
-            {highlights.length > 1 && (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("rewindPrevPhoto")}
-                  disabled={safeIdx === 0}
-                  onClick={() => stepCut(-1)}
-                >
-                  <ChevronLeft className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("rewindNextPhoto")}
-                  disabled={safeIdx >= highlights.length - 1}
-                  onClick={() => stepCut(1)}
-                >
-                  <ChevronRight className="size-3.5" />
-                </Button>
-              </>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("rewindOpenLightbox")}
-              onClick={() => {
-                triggerLightHaptic();
-                onManualInteract();
-                onOpenMoment(stop, activeMoment.id);
-              }}
-            >
-              <Maximize2 className="size-3.5" />
-            </Button>
-          </div>
-        </div>
-      </motion.div>
-    );
-  }
+  const stopPrec = stop.coverMoment.takenAt
+    ? (stop.coverMoment.takenAtPrecision ?? "exact")
+    : "exact";
+  const stopDateLabel = fmt.ymd(momentYmd(new Date(stop.startAt), stopPrec, timeZone), {
+    year: true,
+  });
 
   return (
     <motion.div
       key={stop.id}
-      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.95 }}
+      initial={
+        reduced
+          ? { opacity: 0 }
+          : isMobile
+            ? { opacity: 0, y: 20, scale: 0.96 }
+            : { opacity: 0, y: 8, scale: 0.98 }
+      }
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+      exit={
+        reduced
+          ? { opacity: 0 }
+          : isMobile
+            ? { opacity: 0, y: 20, scale: 0.96 }
+            : { opacity: 0, y: 6, scale: 0.98 }
+      }
       transition={SPRING_SNAPPY}
-      style={{ transform: `rotate(${tiltDeg}deg)` }}
-      className="relative mx-auto mb-2.5 w-56 sm:w-72 md:mx-0 md:w-80 lg:w-96"
+      style={tiltDeg !== 0 ? { transform: `rotate(${tiltDeg}deg)` } : undefined}
+      className={cn("relative", isMobile ? "mx-auto mb-2.5 w-full max-w-md" : "w-full")}
     >
-      {/* 덱 깊이감을 주는 뒤쪽 폴라로이드 카드(최대 2장) */}
-      {!reduced && upcoming2 && (
+      {/* 모바일 덱 깊이감을 주는 뒤쪽 폴라로이드 카드(최대 2장) */}
+      {upcoming2 && (
         <div
           aria-hidden
           style={{
@@ -1047,7 +944,7 @@ function StopPolaroidCard({
           className="bg-background/85 border-border/70 shadow-soft pointer-events-none absolute inset-0 rounded-xl border"
         />
       )}
-      {!reduced && upcoming1 && (
+      {upcoming1 && (
         <div
           aria-hidden
           style={{
@@ -1057,20 +954,29 @@ function StopPolaroidCard({
         />
       )}
 
-      <div className="bg-background/95 border-border/80 relative rounded-2xl border p-1.5 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl">
-        {/* 상단 반투명 마스킹 테이프 SVG */}
-        <svg
-          aria-hidden
-          viewBox="0 0 64 16"
-          className="pointer-events-none absolute -top-2.5 left-1/2 z-10 h-4 w-14 -translate-x-1/2 opacity-80"
-        >
-          <path
-            d="M3 2 L61 1 L59 14 L1 15 Z"
-            fill="color-mix(in srgb, var(--color-glow) 45%, var(--background))"
-            stroke="color-mix(in srgb, var(--border) 60%, transparent)"
-            strokeWidth="0.8"
-          />
-        </svg>
+      <div
+        className={cn(
+          "bg-background/95 border-border/80 relative rounded-2xl border backdrop-blur-xl",
+          isMobile
+            ? "p-1.5 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)]"
+            : "shadow-soft p-2.5",
+        )}
+      >
+        {/* 모바일 폴라로이드 상단 반투명 마스킹 테이프 SVG */}
+        {isMobile && (
+          <svg
+            aria-hidden
+            viewBox="0 0 64 16"
+            className="pointer-events-none absolute -top-2.5 left-1/2 z-10 h-4 w-14 -translate-x-1/2 opacity-80"
+          >
+            <path
+              d="M3 2 L61 1 L59 14 L1 15 Z"
+              fill="color-mix(in srgb, var(--color-glow) 45%, var(--background))"
+              stroke="color-mix(in srgb, var(--border) 60%, transparent)"
+              strokeWidth="0.8"
+            />
+          </svg>
+        )}
 
         {/* 인스타그램 스토리 스타일 세그먼트 프로그레스 바 */}
         {highlights.length > 1 && (
@@ -1146,7 +1052,7 @@ function StopPolaroidCard({
               aria-label={activeMoment.caption ?? t("viewOriginal")}
               className="relative block size-full overflow-hidden text-left"
             >
-              {activeMoment.mediaKind === "video" && isPlaying ? (
+              {activeMoment.mediaKind === "video" && isPlaying && allowVideo ? (
                 <video
                   src={activeMoment.mediaUrl}
                   poster={activeMoment.thumbUrl ?? undefined}
@@ -1178,6 +1084,14 @@ function StopPolaroidCard({
             </motion.button>
           </AnimatePresence>
 
+          {!isMobile && !reduced && flashNonce > 0 && (
+            <div
+              key={`stage-flash-${flashNonce}`}
+              aria-hidden
+              className="rewind-shutter-flash bg-background pointer-events-none absolute inset-0 z-10"
+            />
+          )}
+
           <button
             type="button"
             aria-label={t("rewindOpenLightbox")}
@@ -1202,26 +1116,19 @@ function StopPolaroidCard({
           )}
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
+        <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
           <div className="min-w-0 flex-1">
-            {(() => {
-              const stopPrec = stop.coverMoment.takenAt
-                ? (stop.coverMoment.takenAtPrecision ?? "exact")
-                : "exact";
-              const stopDateLabel = fmt.ymd(momentYmd(new Date(stop.startAt), stopPrec, timeZone), {
-                year: true,
-              });
-              return (
-                <>
-                  <p className="text-foreground truncate text-xs font-semibold">
-                    {stop.placeName ?? stopDateLabel}
-                  </p>
-                  <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
-                    {activeMoment.caption?.trim() || stopDateLabel}
-                  </p>
-                </>
-              );
-            })()}
+            <p className="text-foreground truncate text-xs font-semibold">
+              {stop.placeName ?? stopDateLabel}
+            </p>
+            <p
+              className={cn(
+                "font-handwritten text-muted-foreground leading-tight",
+                isMobile ? "truncate text-sm" : "mt-0.5 line-clamp-2 text-base",
+              )}
+            >
+              {activeMoment.caption?.trim() || stopDateLabel}
+            </p>
           </div>
           {stop.isTogether && (
             <span
@@ -1238,12 +1145,114 @@ function StopPolaroidCard({
   );
 }
 
+function RewindRecapCard({
+  trip,
+  variant,
+  onReplay,
+  onClose,
+}: {
+  trip: TravelTrip;
+  variant: "mobile" | "desktop";
+  onReplay: () => void;
+  onClose: () => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const isMobile = variant === "mobile";
+
+  return (
+    <div
+      className={cn(
+        "border-border/80 overflow-hidden rounded-2xl border",
+        isMobile
+          ? "bg-background/94 shadow-elevated mx-auto w-full max-w-md backdrop-blur-xl"
+          : "bg-card shadow-soft w-full",
+      )}
+    >
+      <div className={cn("relative w-full overflow-hidden", isMobile ? "h-28" : "h-32")}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/illustrations/travel-rewind-cover.webp"
+          alt=""
+          className="size-full object-cover"
+        />
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/illustrations/trip-recap-badge.webp"
+          alt=""
+          className="absolute right-3 bottom-2 h-14 w-auto object-contain drop-shadow-sm"
+        />
+        {isMobile && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("rewindClose")}
+            onClick={onClose}
+            className="bg-background/85 text-foreground hover:bg-background absolute top-2 right-2 rounded-full"
+          >
+            <X className="size-3.5" />
+          </Button>
+        )}
+      </div>
+
+      <div className="p-3.5">
+        <p className="text-foreground text-sm font-bold tracking-tight">
+          {trip.title ?? t("rewindRecapTitle")}
+        </p>
+        <div className="mt-2.5 grid grid-cols-3 gap-2">
+          <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+            <p className="text-muted-foreground text-[10px] font-medium">
+              {t("rewindRecapDistance")}
+            </p>
+            <p className="text-foreground mt-0.5 text-sm font-bold">
+              <RollingNumber
+                value={Math.round(trip.totalDistanceKm)}
+                format={(n) => fmt.distance(n)}
+              />
+            </p>
+          </div>
+          <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+            <p className="text-muted-foreground text-[10px] font-medium">{t("rewindRecapStops")}</p>
+            <p className="text-foreground mt-0.5 text-sm font-bold">
+              <RollingNumber value={trip.stops.length} />
+            </p>
+          </div>
+          <div className="bg-muted/70 rounded-xl px-2.5 py-2 text-center">
+            <p className="text-muted-foreground text-[10px] font-medium">
+              {t("rewindRecapMoments")}
+            </p>
+            <p className="text-foreground mt-0.5 text-sm font-bold">
+              <RollingNumber value={trip.momentCount} />
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <Button type="button" size="sm" className="flex-1 rounded-xl" onClick={() => onReplay()}>
+            <RotateCcw className="size-3.5" />
+            {t("rewindReplay")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="rounded-xl"
+            onClick={onClose}
+          >
+            {t("rewindDone")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function RewindOverlay({
   trips,
   tripIndex,
   timeZone,
-  isFullscreen = false,
-  hasMonthFilter = false,
+  isFullscreen = true,
   onSelectTrip,
   phase,
   stopIndex,
@@ -1304,6 +1313,7 @@ export function RewindOverlay({
   const t = useTranslations("moments");
   const fmt = useFormat();
   const reduced = useReducedMotionSafe();
+  const isDesktop = useIsDesktop();
 
   const trip = trips[tripIndex] ?? trips[0];
   const cumulativeKm = useMemo(() => {
@@ -1315,9 +1325,53 @@ export function RewindOverlay({
     return Math.round(sum);
   }, [stopIndex, trip]);
 
-  if (!trip || phase === "idle") return null;
+  const activeStop = trip?.stops[stopIndex] ?? trip?.stops[0] ?? null;
+  const activeHighlights = useMemo(
+    () => (activeStop ? selectStopHighlights(activeStop.moments, 5) : []),
+    [activeStop],
+  );
+  const safeHighlightIdx =
+    activeHighlights.length > 0 ? Math.max(0, Math.min(activeHighlights.length - 1, cardIndex)) : 0;
+  const slotMs =
+    (activeHighlights.length <= 1 ? (reduced ? 1200 : 2400) : reduced ? 800 : 1150) / speed;
 
-  const activeStop = trip.stops[stopIndex] ?? trip.stops[0];
+  // 단일 적응형 머무름 타이머 (모바일/데스크톱 동시 마운트 시 이중 타이머 방지)
+  useEffect(() => {
+    if (
+      !trip ||
+      phase !== "dwelling" ||
+      !isPlaying ||
+      !activeStop ||
+      activeHighlights.length === 0
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (safeHighlightIdx < activeHighlights.length - 1) {
+        onCardIndexChange(safeHighlightIdx + 1);
+      } else if (stopIndex < trip.stops.length - 1) {
+        onAdvanceLeg(stopIndex);
+      } else {
+        onFinishTrip();
+      }
+    }, slotMs);
+    return () => clearTimeout(timer);
+  }, [
+    trip,
+    phase,
+    isPlaying,
+    activeStop,
+    activeHighlights.length,
+    safeHighlightIdx,
+    stopIndex,
+    slotMs,
+    onCardIndexChange,
+    onAdvanceLeg,
+    onFinishTrip,
+  ]);
+
+  if (!trip || phase === "idle" || !activeStop) return null;
+
   const activeLeg = phase === "traveling" ? (trip.legs[stopIndex] ?? null) : null;
   const legFromStop = activeLeg ? (trip.stops[stopIndex] ?? null) : null;
   const legToStop = activeLeg ? (trip.stops[stopIndex + 1] ?? null) : null;
@@ -1328,25 +1382,17 @@ export function RewindOverlay({
     isPlaying,
   });
   const showStopInspectTray = Boolean(phase === "dwelling" && !isPlaying && activeStop);
-  const showLegInspector = phase === "traveling" && !isPlaying && activeLeg;
-  const selectedInspectId = inspectMomentId ?? activeStop?.coverMoment.id ?? null;
-  const selectedInspectMoment = activeStop
-    ? (activeStop.moments.find((m) => m.id === selectedInspectId) ?? activeStop.coverMoment)
-    : null;
-  const dwellMinutes = activeStop
-    ? formatDwellDurationMinutes(activeStop.startAt, activeStop.endAt)
-    : 0;
+  const selectedInspectId = inspectMomentId ?? activeStop.coverMoment.id;
+  const dwellMinutes = formatDwellDurationMinutes(activeStop.startAt, activeStop.endAt);
 
   return (
     <>
-      {/* 하늘 시간대 비네트 */}
-      {activeStop && (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 z-[390] transition-opacity duration-500"
-          style={{ background: skyVignetteBackground(activeStop.skyMood) }}
-        />
-      )}
+      {/* 하늘 시간대 비네트 (좌측/배경 맵 전 뷰포트 공통) */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-[390] transition-opacity duration-500"
+        style={{ background: skyVignetteBackground(activeStop.skyMood) }}
+      />
 
       {/* 셔터 플래시 */}
       {!reduced && flashNonce > 0 && (
@@ -1362,20 +1408,11 @@ export function RewindOverlay({
         <div
           key={stampInfo.key}
           aria-hidden
-          className={cn(
-            "rewind-stamp-thump pointer-events-none absolute right-3 z-[405]",
-            isFullscreen
-              ? hasMonthFilter
-                ? "top-[calc(6.25rem+env(safe-area-inset-top))]"
-                : "top-[calc(5.25rem+env(safe-area-inset-top))]"
-              : hasMonthFilter
-                ? "top-24"
-                : "top-20",
-          )}
+          className="rewind-stamp-thump pointer-events-none absolute top-[calc(5.25rem+env(safe-area-inset-top))] right-3 z-[405]"
         >
           <svg
             viewBox="0 0 132 76"
-            className={cn("drop-shadow-sm", isFullscreen ? "h-16 w-28" : "h-14 w-24")}
+            className="h-16 w-28 drop-shadow-sm"
             style={{ color: "var(--color-ember)" }}
           >
             <rect
@@ -1435,7 +1472,7 @@ export function RewindOverlay({
         </div>
       )}
 
-      {/* 리캡 엔딩 오버레이 카드 */}
+      {/* 모바일 전용 리캡 엔딩 카드 (< md) */}
       <AnimatePresence>
         {phase === "recap" && (
           <motion.div
@@ -1443,148 +1480,30 @@ export function RewindOverlay({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
             transition={SPRING_GENTLE}
-            className={cn(
-              "bg-background/94 border-border/80 shadow-elevated absolute inset-x-3 z-[410] mx-auto max-w-md overflow-hidden rounded-2xl border backdrop-blur-xl",
-              isFullscreen ? "bottom-[calc(0.75rem+env(safe-area-inset-bottom))]" : "bottom-3",
-            )}
+            className="pointer-events-auto absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[410] md:hidden"
           >
-            <div className={cn("relative w-full overflow-hidden", isFullscreen ? "h-28" : "h-16")}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/illustrations/travel-rewind-cover.webp"
-                alt=""
-                className="size-full object-cover"
-              />
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/illustrations/trip-recap-badge.webp"
-                alt=""
-                className={cn(
-                  "absolute right-3 bottom-2 w-auto object-contain drop-shadow-sm",
-                  isFullscreen ? "h-14" : "h-10",
-                )}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("rewindClose")}
-                onClick={onClose}
-                className="bg-background/85 text-foreground hover:bg-background absolute top-2 right-2 rounded-full"
-              >
-                <X className="size-3.5" />
-              </Button>
-            </div>
-
-            <div className={isFullscreen ? "p-3.5" : "p-2.5"}>
-              <p className="text-foreground text-sm font-bold tracking-tight">
-                {trip.title ?? t("rewindRecapTitle")}
-              </p>
-              <div
-                className={cn("grid grid-cols-3", isFullscreen ? "mt-2.5 gap-2" : "mt-1.5 gap-1.5")}
-              >
-                <div
-                  className={cn(
-                    "bg-muted/70 rounded-xl text-center",
-                    isFullscreen ? "px-2.5 py-2" : "px-2 py-1.5",
-                  )}
-                >
-                  <p className="text-muted-foreground text-[10px] font-medium">
-                    {t("rewindRecapDistance")}
-                  </p>
-                  <p className="text-foreground mt-0.5 text-sm font-bold">
-                    <RollingNumber
-                      value={Math.round(trip.totalDistanceKm)}
-                      format={(n) => fmt.distance(n)}
-                    />
-                  </p>
-                </div>
-                <div
-                  className={cn(
-                    "bg-muted/70 rounded-xl text-center",
-                    isFullscreen ? "px-2.5 py-2" : "px-2 py-1.5",
-                  )}
-                >
-                  <p className="text-muted-foreground text-[10px] font-medium">
-                    {t("rewindRecapStops")}
-                  </p>
-                  <p className="text-foreground mt-0.5 text-sm font-bold">
-                    <RollingNumber value={trip.stops.length} />
-                  </p>
-                </div>
-                <div
-                  className={cn(
-                    "bg-muted/70 rounded-xl text-center",
-                    isFullscreen ? "px-2.5 py-2" : "px-2 py-1.5",
-                  )}
-                >
-                  <p className="text-muted-foreground text-[10px] font-medium">
-                    {t("rewindRecapMoments")}
-                  </p>
-                  <p className="text-foreground mt-0.5 text-sm font-bold">
-                    <RollingNumber value={trip.momentCount} />
-                  </p>
-                </div>
-              </div>
-
-              <div className={cn("flex items-center gap-2", isFullscreen ? "mt-3" : "mt-2")}>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="flex-1 rounded-xl"
-                  onClick={() => onReplay()}
-                >
-                  <RotateCcw className="size-3.5" />
-                  {t("rewindReplay")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="rounded-xl"
-                  onClick={onClose}
-                >
-                  {t("rewindDone")}
-                </Button>
-              </div>
-            </div>
+            <RewindRecapCard trip={trip} variant="mobile" onReplay={onReplay} onClose={onClose} />
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* 하단 폴라로이드 + 모핑 필 컨트롤러 */}
+      {/* 모바일 전용 하단 스토리 카드 + 모핑 필 컨트롤러 (< md) */}
       {phase !== "recap" && (
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-x-3 z-[402] flex flex-col items-center",
-            isFullscreen ? "bottom-[calc(0.75rem+env(safe-area-inset-bottom))]" : "bottom-3",
-          )}
-        >
+        <div className="pointer-events-none absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[402] flex flex-col items-center md:hidden">
           <AnimatePresence>
             {showPolaroid && (
-              <div
-                className={cn(
-                  "pointer-events-auto",
-                  isFullscreen ? "md:ml-2 md:self-start" : "w-full max-w-md",
-                )}
-              >
+              <div className="pointer-events-auto w-full max-w-md">
                 <StopPolaroidCard
                   stop={activeStop}
                   stopIdx={stopIndex}
                   cardIndex={cardIndex}
                   overrideMomentId={!isPlaying ? inspectMomentId : null}
                   timeZone={timeZone}
-                  isFullscreen={isFullscreen}
                   isPlaying={isPlaying}
                   speed={speed}
+                  variant="mobile"
+                  allowVideo={!isDesktop}
                   onCardIndexChange={onCardIndexChange}
-                  onAdvanceNext={() => {
-                    if (stopIndex < trip.stops.length - 1) {
-                      onAdvanceLeg(stopIndex);
-                    } else {
-                      onFinishTrip();
-                    }
-                  }}
                   onManualInteract={onManualInteract}
                   onOpenMoment={onOpenStopMoment}
                 />
@@ -1592,8 +1511,8 @@ export function RewindOverlay({
             )}
           </AnimatePresence>
 
-          {showLegInspector && activeLeg && legFromStop && legToStop && (
-            <div className="bg-background/92 border-border/80 shadow-soft pointer-events-auto mb-2 flex w-full max-w-md items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs backdrop-blur-md">
+          {phase === "traveling" && activeLeg && legFromStop && legToStop && (
+            <div className="bg-background/92 border-border/80 shadow-soft pointer-events-auto mb-2 flex w-full max-w-md items-center justify-between gap-2 rounded-full border px-3 py-1.5 text-xs backdrop-blur-md">
               <div className="min-w-0 flex-1 truncate">
                 <span className="text-foreground font-semibold">
                   {legFromStop.placeName ?? t("rewindJumpDeparture")}
@@ -1602,41 +1521,35 @@ export function RewindOverlay({
                 <span className="text-foreground font-semibold">
                   {legToStop.placeName ?? t("rewindJumpArrival")}
                 </span>
-                <span className="text-muted-foreground ml-1.5">
-                  · {fmt.distance(activeLeg.distanceKm)} ·{" "}
-                  {activeLeg.mode === "flight"
-                    ? t("rewindModeFlight")
-                    : activeLeg.mode === "transit"
-                      ? t("rewindModeTransit")
-                      : t("rewindModeWalk")}
+                <span className="text-muted-foreground ml-1.5 tabular-nums">
+                  · {fmt.distance(activeLeg.distanceKm)}
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onInspectStop(stopIndex)}
-                  className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
-                >
-                  {t("rewindJumpDeparture")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onInspectStop(stopIndex + 1)}
-                  className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
-                >
-                  {t("rewindJumpArrival")}
-                </button>
-              </div>
+              {!isPlaying && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onInspectStop(stopIndex)}
+                    className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  >
+                    {t("rewindJumpDeparture")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInspectStop(stopIndex + 1)}
+                    className="bg-muted hover:bg-muted/80 text-foreground rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  >
+                    {t("rewindJumpArrival")}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           <motion.div
             layout={!reduced}
             transition={SPRING_GENTLE}
-            className={cn(
-              "bg-background/88 border-border/80 shadow-elevated pointer-events-auto relative z-10 w-full max-w-md rounded-2xl border shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
-              isFullscreen ? "px-3 py-2.5" : "px-2.5 py-2",
-            )}
+            className="bg-background/88 border-border/80 shadow-elevated pointer-events-auto relative z-10 w-full max-w-md rounded-2xl border px-3 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl"
           >
             <div className="flex flex-col gap-2">
               <div className="flex items-center gap-2">
@@ -1724,7 +1637,7 @@ export function RewindOverlay({
                     />
                   )}
                   <span className="text-foreground truncate font-medium">
-                    {activeStop?.placeName ?? trip.title ?? t("rewindStart")}
+                    {activeStop.placeName ?? trip.title ?? t("rewindStart")}
                   </span>
                 </div>
                 <span className="shrink-0 tabular-nums">
@@ -1733,49 +1646,27 @@ export function RewindOverlay({
                 </span>
               </div>
 
-              {showStopInspectTray && activeStop && (
-                <div
-                  className={cn(
-                    "border-border/60 mt-0.5 flex flex-col border-t",
-                    isFullscreen ? "gap-1.5 pt-2" : "gap-1 pt-1.5",
-                  )}
-                >
+              {showStopInspectTray && (
+                <div className="border-border/60 mt-0.5 flex flex-col gap-1.5 border-t pt-2">
                   <div className="text-muted-foreground flex items-center justify-between gap-2 px-0.5 text-[11px]">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate tabular-nums">
-                        {formatClockHm(activeStop.startAt, timeZone)} –{" "}
-                        {formatClockHm(activeStop.endAt, timeZone)}
-                        {dwellMinutes > 0 &&
-                          ` · ${t("rewindDwellMinutes", { minutes: dwellMinutes })}`}
-                        {" · "}
-                        {t("rewindStopTotal", { count: activeStop.moments.length })}
-                      </span>
-                      {!isFullscreen && activeStop.isTogether && (
-                        <span
-                          title={t("rewindTogether")}
-                          className="bg-glow/35 text-foreground inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                        >
-                          <span className="bg-ember inline-block size-1.5 rounded-full" />
-                          <span className="bg-dusk-ink inline-block size-1.5 rounded-full" />
-                        </span>
-                      )}
-                    </div>
+                    <span className="truncate tabular-nums">
+                      {formatClockHm(activeStop.startAt, timeZone)} –{" "}
+                      {formatClockHm(activeStop.endAt, timeZone)}
+                      {dwellMinutes > 0 &&
+                        ` · ${t("rewindDwellMinutes", { minutes: dwellMinutes })}`}
+                      {" · "}
+                      {t("rewindStopTotal", { count: activeStop.moments.length })}
+                    </span>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-xs"
                       aria-label={t("rewindOpenLightbox")}
-                      onClick={() => onOpenStopMoment(activeStop, selectedInspectId ?? undefined)}
+                      onClick={() => onOpenStopMoment(activeStop, selectedInspectId)}
                     >
                       <Maximize2 className="size-3.5" />
                     </Button>
                   </div>
-
-                  {!isFullscreen && selectedInspectMoment?.caption?.trim() && (
-                    <p className="font-handwritten text-foreground/90 truncate px-0.5 text-sm leading-tight">
-                      {selectedInspectMoment.caption.trim()}
-                    </p>
-                  )}
 
                   <div
                     aria-label={t("rewindInspectFilmstrip")}
@@ -1798,8 +1689,7 @@ export function RewindOverlay({
                             }
                           }}
                           className={cn(
-                            "relative shrink-0 overflow-hidden rounded-lg transition-all",
-                            isFullscreen ? "size-10" : "size-8",
+                            "relative size-10 shrink-0 overflow-hidden rounded-lg transition-all",
                             selected
                               ? "ring-primary scale-105 opacity-100 ring-2"
                               : "opacity-65 hover:opacity-100",
@@ -1829,5 +1719,392 @@ export function RewindOverlay({
         </div>
       )}
     </>
+  );
+}
+
+export function RewindDesktopStagePanel({
+  trips,
+  tripIndex,
+  timeZone,
+  phase,
+  stopIndex,
+  cardIndex,
+  inspectMomentId,
+  mapDriftedAway,
+  isPlaying,
+  speed,
+  soundEnabled,
+  flashNonce,
+  onSelectTrip,
+  onCardIndexChange,
+  onSelectInspectMoment,
+  onInspectStop,
+  onRecenter,
+  onManualInteract,
+  onTogglePlay,
+  onScrubStop,
+  onToggleSpeed,
+  onToggleSound,
+  onReplay,
+  onClose,
+  onOpenStopMoment,
+}: {
+  trips: TravelTrip[];
+  tripIndex: number;
+  timeZone: string;
+  phase: RewindPhase;
+  stopIndex: number;
+  cardIndex: number;
+  inspectMomentId: string | null;
+  mapDriftedAway: boolean;
+  isPlaying: boolean;
+  speed: RewindSpeed;
+  soundEnabled: boolean;
+  flashNonce: number;
+  onSelectTrip: (idx: number) => void;
+  onCardIndexChange: (idx: number) => void;
+  onSelectInspectMoment: (momentId: string) => void;
+  onInspectStop: (stopIdx: number) => void;
+  onRecenter: () => void;
+  onManualInteract: () => void;
+  onTogglePlay: () => void;
+  onScrubStop: (idx: number) => void;
+  onToggleSpeed: () => void;
+  onToggleSound: () => void;
+  onReplay: () => void;
+  onClose: () => void;
+  onOpenStopMoment: (stop: TripStop, momentId?: string) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const reduced = useReducedMotionSafe();
+  const isDesktop = useIsDesktop();
+
+  const trip = trips[tripIndex] ?? trips[0];
+  const cumulativeKm = useMemo(() => {
+    if (!trip) return 0;
+    let sum = 0;
+    for (let i = 0; i < Math.min(stopIndex, trip.legs.length); i++) {
+      sum += trip.legs[i]?.distanceKm ?? 0;
+    }
+    return Math.round(sum);
+  }, [stopIndex, trip]);
+
+  if (!trip || phase === "idle") return null;
+
+  const activeStop = trip.stops[stopIndex] ?? trip.stops[0];
+  if (!activeStop) return null;
+
+  const activeLeg = phase === "traveling" ? (trip.legs[stopIndex] ?? null) : null;
+  const legFromStop = activeLeg ? (trip.stops[stopIndex] ?? null) : null;
+  const legToStop = activeLeg ? (trip.stops[stopIndex + 1] ?? null) : null;
+  const selectedInspectId = inspectMomentId ?? activeStop.coverMoment.id;
+  const dwellMinutes = formatDwellDurationMinutes(activeStop.startAt, activeStop.endAt);
+  const modeIconPath =
+    activeLeg?.mode === "flight"
+      ? PLANE_SVG_PATH
+      : activeLeg?.mode === "transit"
+        ? TRANSIT_SVG_PATH
+        : WALK_SVG_PATH;
+  const modeLabel =
+    activeLeg?.mode === "flight"
+      ? t("rewindModeFlight")
+      : activeLeg?.mode === "transit"
+        ? t("rewindModeTransit")
+        : t("rewindModeWalk");
+
+  return (
+    <aside className="border-border/70 bg-background/95 hidden md:flex md:w-[400px] md:shrink-0 md:flex-col md:border-l lg:w-[440px]">
+      {/* 상단 헤더 */}
+      <div className="border-border/70 flex items-center justify-between gap-2 border-b px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          {trips.length >= 2 ? (
+            <TripSwitcherPopover
+              trips={trips}
+              tripIndex={tripIndex}
+              timeZone={timeZone}
+              isFullscreen
+              direction="down"
+              onOpen={onManualInteract}
+              onSelectTrip={onSelectTrip}
+            />
+          ) : (
+            <span className="text-foreground truncate text-sm font-semibold">
+              {trip.title?.trim() || t("rewindTripDefault", { index: tripIndex + 1 })}
+            </span>
+          )}
+          <span className="text-muted-foreground shrink-0 text-xs font-medium tabular-nums">
+            <RollingNumber value={stopIndex + 1} /> / {trip.stops.length} ·{" "}
+            <RollingNumber value={cumulativeKm} format={(n) => fmt.distance(n)} />
+          </span>
+        </div>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t("rewindClose")}
+          onClick={onClose}
+        >
+          <X className="size-4" />
+        </Button>
+      </div>
+
+      {/* 메인 스토리 스테이지 */}
+      <div className="chat-scrollbar flex flex-1 flex-col justify-center overflow-y-auto p-4">
+        <AnimatePresence mode="wait">
+          {phase === "traveling" && activeLeg && legFromStop && legToStop && (
+            <motion.div
+              key={`transit-${stopIndex}`}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -10 }}
+              transition={SPRING_SNAPPY}
+              className="bg-card border-border/70 shadow-soft rounded-2xl border p-5"
+            >
+              <div className="flex items-center gap-3">
+                <span className="bg-muted grid size-10 shrink-0 place-items-center rounded-full">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="var(--color-ember)">
+                    <path d={modeIconPath} />
+                  </svg>
+                </span>
+                <div className="min-w-0">
+                  <span className="bg-muted text-foreground inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold">
+                    {t("rewindMovingTo")}
+                  </span>
+                  <p className="text-muted-foreground mt-1 text-xs tabular-nums">
+                    {modeLabel} · {fmt.distance(activeLeg.distanceKm)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                <div>
+                  <p className="text-muted-foreground text-[11px]">{t("rewindJumpDeparture")}</p>
+                  <p className="text-foreground truncate text-sm font-semibold">
+                    {legFromStop.placeName ?? t("rewindJumpDeparture")}
+                  </p>
+                </div>
+                <div className="text-muted-foreground pl-1 text-xs">↓</div>
+                <div>
+                  <p className="text-muted-foreground text-[11px]">{t("rewindJumpArrival")}</p>
+                  <p className="text-foreground truncate text-base font-bold">
+                    {legToStop.placeName ?? t("rewindJumpArrival")}
+                  </p>
+                </div>
+              </div>
+
+              {!isPlaying && (
+                <div className="mt-4 flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="flex-1 rounded-xl"
+                    onClick={() => onInspectStop(stopIndex)}
+                  >
+                    {t("rewindJumpDeparture")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="flex-1 rounded-xl"
+                    onClick={() => onInspectStop(stopIndex + 1)}
+                  >
+                    {t("rewindJumpArrival")}
+                  </Button>
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {phase === "dwelling" && (
+            <motion.div
+              key={`dwell-${activeStop.id}`}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
+              transition={SPRING_SNAPPY}
+              className="flex flex-col gap-3"
+            >
+              <StopPolaroidCard
+                stop={activeStop}
+                stopIdx={stopIndex}
+                cardIndex={cardIndex}
+                overrideMomentId={!isPlaying ? inspectMomentId : null}
+                timeZone={timeZone}
+                isPlaying={isPlaying}
+                speed={speed}
+                variant="desktop"
+                allowVideo={isDesktop}
+                flashNonce={flashNonce}
+                onCardIndexChange={onCardIndexChange}
+                onManualInteract={onManualInteract}
+                onOpenMoment={onOpenStopMoment}
+              />
+
+              {!isPlaying && (
+                <div className="bg-card border-border/70 rounded-2xl border p-3">
+                  <div className="text-muted-foreground mb-2 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate tabular-nums">
+                      {formatClockHm(activeStop.startAt, timeZone)} –{" "}
+                      {formatClockHm(activeStop.endAt, timeZone)}
+                      {dwellMinutes > 0 &&
+                        ` · ${t("rewindDwellMinutes", { minutes: dwellMinutes })}`}
+                      {" · "}
+                      {t("rewindStopTotal", { count: activeStop.moments.length })}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("rewindOpenLightbox")}
+                      onClick={() => onOpenStopMoment(activeStop, selectedInspectId)}
+                    >
+                      <Maximize2 className="size-3.5" />
+                    </Button>
+                  </div>
+
+                  <div
+                    aria-label={t("rewindInspectFilmstrip")}
+                    className="chat-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5"
+                  >
+                    {activeStop.moments.map((m) => {
+                      const selected = m.id === selectedInspectId;
+                      const src = m.thumbUrl ?? (m.mediaKind === "image" ? m.mediaUrl : null);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          aria-label={m.caption ?? t("viewOriginal")}
+                          onClick={() => {
+                            if (selected) {
+                              onOpenStopMoment(activeStop, m.id);
+                            } else {
+                              triggerLightHaptic();
+                              onSelectInspectMoment(m.id);
+                            }
+                          }}
+                          className={cn(
+                            "relative size-12 shrink-0 overflow-hidden rounded-lg transition-all",
+                            selected
+                              ? "ring-primary scale-105 opacity-100 ring-2"
+                              : "opacity-65 hover:opacity-100",
+                          )}
+                        >
+                          {src ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={src}
+                              alt=""
+                              decoding="async"
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                              <Film className="size-4" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {phase === "recap" && (
+            <motion.div
+              key="recap-desktop"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+              transition={SPRING_GENTLE}
+            >
+              <RewindRecapCard
+                trip={trip}
+                variant="desktop"
+                onReplay={onReplay}
+                onClose={onClose}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* 하단 고정 컨트롤 독 */}
+      <div className="border-border/70 border-t p-3.5">
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            className="h-7 shrink-0 rounded-full px-2.5 text-[11px] font-semibold"
+            aria-label={
+              phase === "recap"
+                ? t("rewindReplay")
+                : isPlaying
+                  ? t("rewindPause")
+                  : t("rewindResume")
+            }
+            onClick={phase === "recap" ? onReplay : onTogglePlay}
+          >
+            {phase === "recap" ? (
+              <>
+                <RotateCcw className="size-3" />
+                <span>{t("rewindReplay")}</span>
+              </>
+            ) : isPlaying ? (
+              <Pause className="size-3.5" />
+            ) : (
+              <>
+                <Play className="size-3 fill-current" />
+                <span>{t("rewindResume")}</span>
+              </>
+            )}
+          </Button>
+
+          <div className="min-w-0 flex-1">
+            <MagneticScrubber
+              count={trip.stops.length}
+              activeIndex={stopIndex}
+              onChange={onScrubStop}
+              ariaLabel={t("rewindScrubber")}
+            />
+          </div>
+
+          {!isPlaying && mapDriftedAway && (
+            <button
+              type="button"
+              onClick={onRecenter}
+              className="bg-muted text-foreground hover:bg-muted/80 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold"
+            >
+              <Crosshair className="size-3" />
+              <span>{t("rewindRecenter")}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-label={t("rewindSpeed", { speed })}
+            onClick={onToggleSpeed}
+            className="bg-muted text-foreground hover:bg-muted/80 shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums"
+          >
+            {speed}x
+          </button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={soundEnabled ? t("rewindSoundOff") : t("rewindSoundOn")}
+            onClick={onToggleSound}
+          >
+            {soundEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+          </Button>
+        </div>
+      </div>
+    </aside>
   );
 }
