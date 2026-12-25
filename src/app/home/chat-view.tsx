@@ -582,13 +582,6 @@ export function ChatView() {
       onSuccess: (message) => {
         setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
         upsertCachedMessages([message]);
-        setDraft("");
-        setReplyingTo(null);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = "auto";
-          textareaRef.current.style.overflowY = "hidden";
-        }
-        setTextareaScrollable(false);
         // Realtime이 연결되지 않은 환경(로컬·데모)에서도 봇 답장 등 최신 메시지를 바로 반영한다.
         if (!realtimeConnected) {
           void trpcClient.chat.list
@@ -597,8 +590,9 @@ export function ChatView() {
             .catch(() => {});
         }
       },
-      // 보내기 횟수 한도에 걸리면 남은 시간을 안내한다(입력한 글은 그대로 남는다).
-      onError: (err) => {
+      // 보내기 횟수 한도·오류 시 입력한 글이 비어 있으면 복원한다.
+      onError: (err, vars) => {
+        setDraft((prev) => prev || vars.content);
         if (err.data?.code === "TOO_MANY_REQUESTS") toast.error(err.message);
       },
     }),
@@ -1089,7 +1083,15 @@ export function ChatView() {
   function submitDraft() {
     const trimmed = draft.trim();
     if (!trimmed || sendMutation.isPending) return;
-    sendMutation.mutate({ content: trimmed, replyToId: replyingTo?.id });
+    const replyToId = replyingTo?.id;
+    setDraft("");
+    setReplyingTo(null);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.overflowY = "hidden";
+    }
+    setTextareaScrollable(false);
+    sendMutation.mutate({ content: trimmed, replyToId });
   }
 
   function handleToggleReaction(messageId: string, emoji: ChatReactionEmoji) {
@@ -1482,7 +1484,8 @@ export function ChatView() {
                                 exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.94 }}
                                 transition={SPRING_SNAPPY}
                                 className={cn(
-                                  "bg-background/94 border-border/80 absolute bottom-full z-30 mb-1.5 flex items-center gap-0.5 rounded-2xl border p-1 shadow-[0_12px_28px_rgba(24,24,27,0.18),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+                                  "bg-background/94 border-border/80 absolute z-30 flex items-center gap-0.5 rounded-2xl border p-1 shadow-[0_12px_28px_rgba(24,24,27,0.18),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+                                  i === 0 ? "top-full mt-1.5" : "bottom-full mb-1.5",
                                   isMine ? "right-0" : "left-0",
                                 )}
                               >
