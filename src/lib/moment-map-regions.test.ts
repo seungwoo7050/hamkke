@@ -4,10 +4,13 @@ import {
   filterMomentsInViewport,
   groupMomentsIntoRegions,
   resolveClusterTapDecision,
+  resolveDefaultTripIndex,
   resolveFitAllCameraTarget,
   resolveInitialMapTarget,
+  resolvePreferredRegion,
   resolveRegionCameraTarget,
   type MapPointLike,
+  type TripLikeForSelection,
 } from "./moment-map-regions";
 
 function makePoint(
@@ -352,6 +355,263 @@ describe("moment-map-regions", () => {
       ]);
 
       expect([...ids].sort()).toEqual(["together-1", "together-2", "together-3"]);
+    });
+  });
+
+  describe("resolvePreferredRegion", () => {
+    it("빈 지역 배열이면 null을 반환한다", () => {
+      expect(resolvePreferredRegion([], { myLocation: { lat: 37.5665, lng: 126.978 } })).toBeNull();
+    });
+
+    it("Tier 1: 먼 지역에 더 최신 순간이 있어도 myLocation 반경 80km 이내의 가장 가까운 지역을 선택한다", () => {
+      const seoulOld = makePoint({
+        id: "seoul-1",
+        lat: 37.5665,
+        lng: 126.978,
+        placeName: "Seoul",
+        takenAt: "2026-01-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const incheonMid = makePoint({
+        id: "incheon-1",
+        lat: 37.4563,
+        lng: 126.7052,
+        placeName: "Incheon",
+        takenAt: "2026-02-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const nycNew = makePoint({
+        id: "nyc-1",
+        lat: 40.7128,
+        lng: -74.006,
+        placeName: "New York",
+        takenAt: "2026-09-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+
+      const regions = groupMomentsIntoRegions([seoulOld, incheonMid, nycNew], { radiusKm: 10 });
+      const preferred = resolvePreferredRegion(regions, {
+        myLocation: { lat: 37.566, lng: 126.977 },
+        currentUserId: "me",
+      });
+      expect(preferred?.id).toBe("region-seoul-1");
+    });
+
+    it("Tier 1 동률 거리일 때는 latestAt이 더 최신인 지역을 우선한다", () => {
+      const r1 = groupMomentsIntoRegions([
+        makePoint({
+          id: "r1",
+          lat: 37.5665,
+          lng: 126.978,
+          takenAt: "2026-01-01T00:00:00.000Z",
+        }),
+      ])[0]!;
+      const r2 = groupMomentsIntoRegions([
+        makePoint({
+          id: "r2",
+          lat: 37.5665,
+          lng: 126.978,
+          takenAt: "2026-05-01T00:00:00.000Z",
+        }),
+      ])[0]!;
+
+      const preferred = resolvePreferredRegion([r1, r2], {
+        myLocation: { lat: 37.5665, lng: 126.978 },
+      });
+      expect(preferred?.id).toBe("region-r2");
+    });
+
+    it("Tier 1 미스 → Tier 2: myLocation이 없거나 80km 밖이면 파트너가 더 최신 사진을 올렸더라도 내가 가장 최근 올린 지역을 선택한다", () => {
+      const seoulMineOlder = makePoint({
+        id: "seoul-me",
+        lat: 37.5665,
+        lng: 126.978,
+        placeName: "Seoul",
+        takenAt: "2026-05-01T00:00:00.000Z",
+        uploaderId: "me",
+      });
+      const tokyoMineOldest = makePoint({
+        id: "tokyo-me",
+        lat: 35.6762,
+        lng: 139.6503,
+        placeName: "Tokyo",
+        takenAt: "2026-03-01T00:00:00.000Z",
+        uploaderId: "me",
+      });
+      const nycPartnerNewest = makePoint({
+        id: "nyc-partner",
+        lat: 40.7128,
+        lng: -74.006,
+        placeName: "New York",
+        takenAt: "2026-09-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+
+      const regions = groupMomentsIntoRegions([seoulMineOlder, tokyoMineOldest, nycPartnerNewest]);
+
+      // myLocation이 null인 경우
+      expect(resolvePreferredRegion(regions, { myLocation: null, currentUserId: "me" })?.id).toBe(
+        "region-seoul-me",
+      );
+
+      // myLocation이 모든 지역에서 80km 밖(런던)인 경우
+      expect(
+        resolvePreferredRegion(regions, {
+          myLocation: { lat: 51.5072, lng: -0.1276 },
+          currentUserId: "me",
+        })?.id,
+      ).toBe("region-seoul-me");
+    });
+
+    it("Tier 3: myLocation과 currentUserId 모두 매칭되지 않거나 anchor가 없으면 전역 최신 지역(regions[0])으로 폴백한다", () => {
+      const seoul = makePoint({
+        id: "seoul",
+        lat: 37.5665,
+        lng: 126.978,
+        takenAt: "2026-01-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const nyc = makePoint({
+        id: "nyc",
+        lat: 40.7128,
+        lng: -74.006,
+        takenAt: "2026-09-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const regions = groupMomentsIntoRegions([seoul, nyc]);
+
+      expect(resolvePreferredRegion(regions)?.id).toBe("region-nyc");
+      expect(
+        resolvePreferredRegion(regions, {
+          myLocation: { lat: 51.5072, lng: -0.1276 },
+          currentUserId: "me",
+        })?.id,
+      ).toBe("region-nyc");
+    });
+
+    it("resolveInitialMapTarget은 anchor가 있으면 파트너의 더 최신 지역이 아닌 내 선호 지역에 포커스한다", () => {
+      const seoul = makePoint({
+        id: "seoul",
+        lat: 37.5665,
+        lng: 126.978,
+        takenAt: "2026-01-01T00:00:00.000Z",
+        uploaderId: "me",
+      });
+      const nyc1 = makePoint({
+        id: "nyc-1",
+        lat: 40.7128,
+        lng: -74.006,
+        takenAt: "2026-09-01T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const nyc2 = makePoint({
+        id: "nyc-2",
+        lat: 40.758,
+        lng: -73.9855,
+        takenAt: "2026-09-02T00:00:00.000Z",
+        uploaderId: "partner",
+      });
+      const regions = groupMomentsIntoRegions([seoul, nyc1, nyc2]);
+      const target = resolveInitialMapTarget(regions, [seoul, nyc1, nyc2], {
+        myLocation: { lat: 37.55, lng: 126.99 },
+        currentUserId: "me",
+      });
+
+      expect(target).toEqual({
+        kind: "point",
+        center: [37.5665, 126.978],
+        zoom: 13,
+      });
+    });
+  });
+
+  describe("resolveDefaultTripIndex", () => {
+    const trips: TripLikeForSelection[] = [
+      // index 0: 가장 오래된 서울 여행 (me)
+      {
+        stops: [
+          {
+            lat: 37.5665,
+            lng: 126.978,
+            moments: [{ id: "m-seoul-old", uploaderId: "me" }],
+          },
+        ],
+      },
+      // index 1: 중간 도쿄 여행 (me)
+      {
+        stops: [
+          {
+            lat: 35.6762,
+            lng: 139.6503,
+            moments: [{ id: "m-tokyo-mid", uploaderId: "me" }],
+          },
+        ],
+      },
+      // index 2: 더 최신 서울 여행 (partner)
+      {
+        stops: [
+          {
+            lat: 37.55,
+            lng: 126.98,
+            moments: [{ id: "m-seoul-new", uploaderId: "partner" }],
+          },
+        ],
+      },
+      // index 3: 가장 최신 뉴욕 여행 (partner)
+      {
+        stops: [
+          {
+            lat: 40.7128,
+            lng: -74.006,
+            moments: [{ id: "m-nyc-latest", uploaderId: "partner" }],
+          },
+        ],
+      },
+    ];
+
+    it("빈 trips 배열이면 0을 반환한다", () => {
+      expect(resolveDefaultTripIndex([])).toBe(0);
+    });
+
+    it("preferredRegion이 주어지면 최신순(뒤에서 앞으로) 스캔해 해당 지역 순간을 포함한 가장 최근 여행 인덱스를 반환한다", () => {
+      const idx = resolveDefaultTripIndex(trips, {
+        preferredRegion: {
+          moments: [
+            makePoint({ id: "m-seoul-old", lat: 37.5665, lng: 126.978 }),
+            makePoint({ id: "m-seoul-new", lat: 37.55, lng: 126.98 }),
+          ],
+        },
+      });
+      expect(idx).toBe(2);
+    });
+
+    it("preferredRegion 매칭이 없으면 myLocation 반경 80km 이내 스톱이 있는 가장 최근 여행을 반환한다", () => {
+      const idx = resolveDefaultTripIndex(trips, {
+        preferredRegion: null,
+        myLocation: { lat: 37.56, lng: 126.97 },
+        currentUserId: "me",
+      });
+      expect(idx).toBe(2);
+    });
+
+    it("preferredRegion과 myLocation 모두 매칭되지 않으면 currentUserId가 올린 가장 최근 여행을 반환한다", () => {
+      const idx = resolveDefaultTripIndex(trips, {
+        preferredRegion: null,
+        myLocation: { lat: 51.5072, lng: -0.1276 },
+        currentUserId: "me",
+      });
+      expect(idx).toBe(1);
+    });
+
+    it("아무 조건도 매칭되지 않으면 0이 아니라 전역 가장 최근 여행(trips.length - 1)을 반환한다", () => {
+      expect(resolveDefaultTripIndex(trips)).toBe(3);
+      expect(
+        resolveDefaultTripIndex(trips, {
+          preferredRegion: null,
+          myLocation: { lat: 51.5072, lng: -0.1276 },
+          currentUserId: "nobody",
+        }),
+      ).toBe(3);
     });
   });
 });

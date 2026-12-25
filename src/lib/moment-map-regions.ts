@@ -7,6 +7,21 @@ export type MapPointLike = {
   placeName: string | null;
   takenAt: Date | string | null;
   createdAt: Date | string;
+  uploaderId?: string;
+};
+
+export type UserLocationAnchor = {
+  myLocation?: { lat: number; lng: number } | null;
+  currentUserId?: string | null;
+  nearbyRadiusKm?: number;
+};
+
+export type TripLikeForSelection = {
+  stops: ReadonlyArray<{
+    lat: number;
+    lng: number;
+    moments: ReadonlyArray<{ id: string; uploaderId?: string }>;
+  }>;
 };
 
 export type MapRegion<T extends MapPointLike = MapPointLike> = {
@@ -161,12 +176,68 @@ export function resolveRegionCameraTarget(
   return { kind: "bounds", bounds: region.bounds, maxZoom };
 }
 
+export function resolvePreferredRegion<T extends MapPointLike>(
+  regions: readonly MapRegion<T>[],
+  anchor?: UserLocationAnchor,
+): MapRegion<T> | null {
+  if (regions.length === 0) return null;
+
+  const nearbyRadiusKm = anchor?.nearbyRadiusKm ?? 80;
+  const myLocation = anchor?.myLocation ?? null;
+
+  if (myLocation) {
+    let bestRegion: MapRegion<T> | null = null;
+    let bestDist = Infinity;
+
+    for (const region of regions) {
+      const dist = distanceKm({ lat: region.center[0], lng: region.center[1] }, myLocation);
+      if (dist <= nearbyRadiusKm) {
+        if (
+          dist < bestDist ||
+          (dist === bestDist && bestRegion !== null && region.latestAt > bestRegion.latestAt)
+        ) {
+          bestDist = dist;
+          bestRegion = region;
+        }
+      }
+    }
+
+    if (bestRegion !== null) return bestRegion;
+  }
+
+  const currentUserId = anchor?.currentUserId ?? null;
+  if (currentUserId) {
+    let bestRegion: MapRegion<T> | null = null;
+    let bestTime = -Infinity;
+
+    for (const region of regions) {
+      let regionUserLatest = -Infinity;
+      for (const m of region.moments) {
+        if (m.uploaderId !== currentUserId) continue;
+        const t = pointTimeMs(m);
+        if (t > regionUserLatest) regionUserLatest = t;
+      }
+
+      if (regionUserLatest > bestTime) {
+        bestTime = regionUserLatest;
+        bestRegion = region;
+      }
+    }
+
+    if (bestRegion !== null) return bestRegion;
+  }
+
+  return regions[0]!;
+}
+
 export function resolveInitialMapTarget<T extends MapPointLike>(
   regions: readonly MapRegion<T>[],
   fallbackPoints: readonly T[],
+  anchor?: UserLocationAnchor,
 ): MapCameraTarget | null {
   if (regions.length > 0) {
-    return resolveRegionCameraTarget(regions[0]!, { maxZoom: 13 });
+    const preferred = resolvePreferredRegion(regions, anchor) ?? regions[0]!;
+    return resolveRegionCameraTarget(preferred, { maxZoom: 13 });
   }
   if (fallbackPoints.length > 0) {
     return {
@@ -176,6 +247,56 @@ export function resolveInitialMapTarget<T extends MapPointLike>(
     };
   }
   return null;
+}
+
+export function resolveDefaultTripIndex(
+  trips: readonly TripLikeForSelection[],
+  opts?: {
+    preferredRegion?: Pick<MapRegion, "moments"> | null;
+    myLocation?: { lat: number; lng: number } | null;
+    currentUserId?: string | null;
+    nearbyRadiusKm?: number;
+  },
+): number {
+  if (trips.length === 0) return 0;
+
+  const preferredMoments = opts?.preferredRegion?.moments;
+  if (preferredMoments && preferredMoments.length > 0) {
+    const idSet = new Set(preferredMoments.map((m) => m.id));
+    for (let i = trips.length - 1; i >= 0; i -= 1) {
+      const trip = trips[i]!;
+      if (trip.stops.some((stop) => stop.moments.some((m) => idSet.has(m.id)))) {
+        return i;
+      }
+    }
+  }
+
+  const myLocation = opts?.myLocation ?? null;
+  if (myLocation) {
+    const nearbyRadiusKm = opts?.nearbyRadiusKm ?? 80;
+    for (let i = trips.length - 1; i >= 0; i -= 1) {
+      const trip = trips[i]!;
+      if (
+        trip.stops.some(
+          (stop) => distanceKm({ lat: stop.lat, lng: stop.lng }, myLocation) <= nearbyRadiusKm,
+        )
+      ) {
+        return i;
+      }
+    }
+  }
+
+  const currentUserId = opts?.currentUserId ?? null;
+  if (currentUserId) {
+    for (let i = trips.length - 1; i >= 0; i -= 1) {
+      const trip = trips[i]!;
+      if (trip.stops.some((stop) => stop.moments.some((m) => m.uploaderId === currentUserId))) {
+        return i;
+      }
+    }
+  }
+
+  return trips.length - 1;
 }
 
 export function resolveFitAllCameraTarget<T extends MapPointLike>(

@@ -94,7 +94,12 @@ export const homeRouter = router({
     }
 
     return {
-      me: { ...me, timezone: myTz, weather: myWeather },
+      me: {
+        ...me,
+        timezone: myTz,
+        weather: myWeather,
+        location: myPing ? { lat: myPing.lat, lng: myPing.lng } : null,
+      },
       partner: partner
         ? { ...partner, timezone: validTimeZoneOrNull(partner.timezone), weather: partnerWeather }
         : null,

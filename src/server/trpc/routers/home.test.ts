@@ -109,6 +109,7 @@ describe("home 라우터 (통합)", () => {
 
     expect(summary.distanceKm).toBeNull();
     expect(summary.me.weather).toBeNull();
+    expect(summary.me.location).toBeNull();
     expect(summary.partner?.weather).toBeNull();
     expect(summary.partnerStatus).toEqual({ sharing: false, location: null });
   });
@@ -131,6 +132,7 @@ describe("home 라우터 (통합)", () => {
     expect(summary.distanceKm).toBeGreaterThan(8800);
     expect(summary.distanceKm).toBeLessThan(8900);
     expect(summary.me.weather?.description).toBe("맑음");
+    expect(summary.me.location).toEqual({ lat: 37.5665, lng: 126.978 });
     expect(summary.partnerStatus?.sharing).toBe(true);
     expect(summary.partnerStatus?.location).toMatchObject({ lat: 51.5072, lng: -0.1276 });
     expect(summary.me.deviceLocale).toBeNull();
