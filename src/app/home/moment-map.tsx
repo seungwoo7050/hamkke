@@ -41,8 +41,10 @@ import {
   filterMomentsInViewport,
   groupMomentsIntoRegions,
   resolveClusterTapDecision,
+  resolveDefaultTripIndex,
   resolveFitAllCameraTarget,
   resolveInitialMapTarget,
+  resolvePreferredRegion,
   resolveRegionCameraTarget,
   type MapCameraTarget,
   type MapRegion,
@@ -61,7 +63,7 @@ import {
   clampRewindIndices,
   segmentTravelTrips,
 } from "@/lib/travel-rewind";
-import { useMyTimeZone } from "./space-context";
+import { useMyTimeZone, useSpace } from "./space-context";
 import {
   playShutterSound,
   playStampSound,
@@ -507,6 +509,8 @@ export function MomentMap({
   const t = useTranslations("moments");
   const fmt = useFormat();
   const userTimeZone = useMyTimeZone();
+  const { currentUserId, summary } = useSpace();
+  const myLocation = summary.me.location ?? null;
   const isDark = usePrefersDark();
   const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
 
@@ -532,7 +536,7 @@ export function MomentMap({
     index: number;
   } | null>(null);
   const [rewindPhase, setRewindPhase] = useState<RewindPhase>("idle");
-  const [rewindTripIndex, setRewindTripIndex] = useState(0);
+  const [rewindTripIndex, setRewindTripIndex] = useState<number | null>(null);
   const [rewindStopIndex, setRewindStopIndex] = useState(0);
   const [rewindCardIndex, setRewindCardIndex] = useState(0);
   const [rewindInspectMomentId, setRewindInspectMomentId] = useState<string | null>(null);
@@ -612,9 +616,14 @@ export function MomentMap({
     [effectiveTogetherOnly, filteredPoints, baseTrips],
   );
   const regions = useMemo(() => groupMomentsIntoRegions(filteredPoints), [filteredPoints]);
+  const userAnchor = useMemo(() => ({ myLocation, currentUserId }), [myLocation, currentUserId]);
+  const preferredRegion = useMemo(
+    () => resolvePreferredRegion(regions, userAnchor),
+    [regions, userAnchor],
+  );
   const initialTarget = useMemo(
-    () => resolveInitialMapTarget(regions, filteredPoints),
-    [regions, filteredPoints],
+    () => resolveInitialMapTarget(regions, filteredPoints, userAnchor),
+    [regions, filteredPoints, userAnchor],
   );
   const viewportMoments = useMemo(
     () => filterMomentsInViewport(filteredPoints, exactViewportBbox),
@@ -625,10 +634,33 @@ export function MomentMap({
     () => (focusMomentId ? (filteredPoints.find((p) => p.id === focusMomentId) ?? null) : null),
     [focusMomentId, filteredPoints],
   );
+  const activeRegionId =
+    selectedRegionId === "all"
+      ? null
+      : selectedRegionId && regions.some((r) => r.id === selectedRegionId)
+        ? selectedRegionId
+        : focusPoint
+          ? null
+          : (preferredRegion?.id ?? null);
+  const activeRegionForTrip = useMemo(() => {
+    if (activeRegionId === null) return null;
+    return regions.find((r) => r.id === activeRegionId) ?? preferredRegion;
+  }, [activeRegionId, regions, preferredRegion]);
+  const defaultTripIndex = useMemo(
+    () =>
+      resolveDefaultTripIndex(trips, {
+        preferredRegion: activeRegionForTrip,
+        myLocation,
+        currentUserId,
+      }),
+    [trips, activeRegionForTrip, myLocation, currentUserId],
+  );
   const derivedIdleTripIndex =
     rewindPhase === "idle" && carouselState === null && focusPoint
-      ? (momentToTripStopMap.get(focusPoint.id)?.tripIndex ?? rewindTripIndex)
-      : rewindTripIndex;
+      ? (momentToTripStopMap.get(focusPoint.id)?.tripIndex ?? defaultTripIndex)
+      : rewindTripIndex !== null
+        ? rewindTripIndex
+        : defaultTripIndex;
   const { tripIndex: safeTripIndex, stopIndex: safeStopIndex } = clampRewindIndices(
     trips,
     derivedIdleTripIndex,
@@ -847,15 +879,6 @@ export function MomentMap({
     [filteredPoints],
   );
 
-  const activeRegionId =
-    selectedRegionId === "all"
-      ? null
-      : selectedRegionId && regions.some((r) => r.id === selectedRegionId)
-        ? selectedRegionId
-        : focusPoint
-          ? null
-          : (regions[0]?.id ?? null);
-
   const activeCarousel = useMemo(
     () => resolveActiveCarousel(carouselState, pointById, focusPoint),
     [carouselState, pointById, focusPoint],
@@ -920,6 +943,7 @@ export function MomentMap({
       setSavedCamera(null);
       onFocusHandled?.();
       setSelectedRegionId(region.id);
+      setRewindTripIndex(null);
       issueCameraCommand(resolveRegionCameraTarget(region, { maxZoom: 14 }), true);
     },
     [onFocusHandled, issueCameraCommand],
@@ -929,6 +953,7 @@ export function MomentMap({
     setSavedCamera(null);
     onFocusHandled?.();
     setSelectedRegionId("all");
+    setRewindTripIndex(null);
     issueCameraCommand(resolveFitAllCameraTarget(filteredPoints, { maxZoom: 15 }), true);
   }, [onFocusHandled, filteredPoints, issueCameraCommand]);
 
@@ -938,12 +963,13 @@ export function MomentMap({
       ? basePoints.filter((p) => togetherIds.has(p.id))
       : basePoints;
     const nextRegions = groupMomentsIntoRegions(nextPoints);
-    const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints);
+    const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints, userAnchor);
 
     setTogetherOnly(nextTogetherOnly);
     setCarouselState(null);
     setSelectedClusterId(null);
     setSelectedRegionId(null);
+    setRewindTripIndex(null);
     onFocusHandled?.();
     if (rewindPhase !== "idle") {
       handleCloseRewind();
@@ -954,6 +980,7 @@ export function MomentMap({
     effectiveTogetherOnly,
     basePoints,
     togetherIds,
+    userAnchor,
     onFocusHandled,
     rewindPhase,
     handleCloseRewind,
@@ -972,12 +999,13 @@ export function MomentMap({
           ? nextBasePoints.filter((p) => nextTogetherIds.has(p.id))
           : nextBasePoints;
       const nextRegions = groupMomentsIntoRegions(nextPoints);
-      const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints);
+      const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints, userAnchor);
 
       setMonthFilter(nextMonth);
       setCarouselState(null);
       setSelectedClusterId(null);
       setSelectedRegionId(null);
+      setRewindTripIndex(null);
       onFocusHandled?.();
       if (rewindPhase !== "idle") {
         handleCloseRewind();
@@ -989,6 +1017,7 @@ export function MomentMap({
       filterPointsByMonth,
       validPoints,
       togetherOnly,
+      userAnchor,
       onFocusHandled,
       rewindPhase,
       handleCloseRewind,
