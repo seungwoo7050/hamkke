@@ -636,10 +636,13 @@ export function MomentMap({
   );
 
   const defaultSelected = filteredPoints[filteredPoints.length - 1] ?? null;
-  const activeCarousel =
-    carouselState ??
-    (focusPoint ? { items: [focusPoint], index: 0 } : null) ??
-    (!previewDismissed && defaultSelected ? { items: [defaultSelected], index: 0 } : null);
+  const activeCarousel = useMemo(
+    () =>
+      carouselState ??
+      (focusPoint ? { items: [focusPoint], index: 0 } : null) ??
+      (!previewDismissed && defaultSelected ? { items: [defaultSelected], index: 0 } : null),
+    [carouselState, focusPoint, previewDismissed, defaultSelected],
+  );
   const activeItem = activeCarousel?.items[activeCarousel.index] ?? null;
   const activeTripMatch = activeItem ? (momentToTripStopMap.get(activeItem.id) ?? null) : null;
 

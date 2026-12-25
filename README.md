@@ -10,7 +10,7 @@
   <a href="https://hamkke-sooty.vercel.app/demo">비로그인 가상 파트너 체험 (/demo)</a>
 </p>
 
-시차와 거리를 두고 생활하는 커플을 위한 2인 전용 웹·Android 애플리케이션입니다. 초대코드로 연결된 두 사람이 서로의 현지 시각, 날씨, 비행 상태, 대화, 일정, 기억, 위치 공유를 하나의 공유 공간(`Space`)에서 함께 관리합니다.
+시차와 거리를 두고 지내는 커플을 위한 2인 전용 웹·Android 앱입니다. 초대코드로 연결된 두 사람이 서로의 현지 시각, 날씨, 비행 상태, 대화, 일정, 기억, 위치 공유를 둘만의 공간(`Space`)에서 함께 나눕니다.
 
 <p align="center"><img src="assets/screenshots/screens-light.png" alt="우리, 대화, 기억 필름북, 메모리 아틀라스 4컷 미리보기 (라이트 모드)" width="880"></p>
 
@@ -23,20 +23,21 @@
 
 ## 주요 기능
 
-공개 가입, 검색, 친구 추천 기능 없이 초대코드(24시간 만료)로 연결된 두 사람만 사용합니다. 하단 탭 세 개(우리, 대화, 기억)와 시트로 화면을 구성하며 웹과 Android 앱(Capacitor)이 동일한 Next.js 코드베이스를 공유합니다.
+공개 가입, 검색, 친구 추천 없이 초대코드(24시간 만료)로 연결된 두 사람만 사용합니다. 하단 탭 세 개(우리, 대화, 기억)와 시트로 화면을 구성하며 웹과 Android 앱(Capacitor)이 같은 Next.js 코드베이스를 공유합니다.
 
-| 화면 | 기능                                                                                                                                                                                      |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 우리 | 서로의 현지 시각, 시간대별 하늘 배경, 날씨, 수면 추정(23:00~07:00), 둘 사이 거리, 터치("생각하고 있어요"), 우선순위 상황 카드(오늘의 질문, D-day, 기념일, 도착한 캡슐, 비행 중 최대 2장)  |
-| 대화 | 자동 확장 멀티라인 입력창, `+` 메뉴(사진·영상 최대 30개 다중 전송, 31개 이상 선별 확인, 5분 제한 Opus 음성 메시지, 터치), 읽음·입력 중 표시, 본인 메시지·첨부 삭제, 원본 라이트박스 뷰어  |
-| 기억 | 다가올 일(만남 카운트다운, 비행 등록, 기념일, 공유 캘린더, 예약 타임캡슐)과 지나온 일(에디토리얼 필름북 갤러리, 메모리 아틀라스 지도·여행 리와인드, 만남 지도, 열린 캡슐, 지난 질문과 답) |
-| 시트 | 위치(실시간 위치 지도, 위치 공유 토글)와 설정(이름 변경, 도착 알림 장소, 개별 언어 선택, 요금제·저장 공간 분리 사용량·채팅 미디어 자동 정리 토글, 패치노트 재열람, 정책 문서, 회원 탈퇴)  |
+| 화면 | 기능                                                                                                                                                                                                                                                                 |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 우리 | 서로의 현지 시각, 시간대별 하늘 배경, 날씨, 수면 추정(23:00~07:00), 둘 사이 거리, 터치("생각하고 있어요"), 우선순위 상황 카드(비행, 기념일, 도착한 캡슐, 오늘의 질문, N년 전 오늘, D-day 중 최대 2장)                                                                |
+| 대화 | 자동 확장 멀티라인 입력창, `+` 메뉴(사진·영상 최대 30개 다중 전송, 31개 이상 선별 확인, 5분 제한 Opus 음성 메시지, 터치), 더블탭 하트·5종 리액션, 스와이프 답장 및 원문 점프, 채팅 사진·영상 원탭 기억 담기(0바이트 공유), 읽음·입력 중 말풍선, 원본 라이트박스 뷰어 |
+| 기억 | 다가올 일(만남 카운트다운, 비행 등록, 기념일, 공유 캘린더, 예약 타임캡슐)과 지나온 일(에디토리얼 필름북 갤러리, 메모리 아틀라스 지도·여행 리와인드, 메타데이터 정리함·스마트 추천, 만남 지도, 열린 캡슐, 지난 질문과 답)                                             |
+| 시트 | 위치(실시간 위치 지도, 위치 공유 토글)와 설정(이름 변경, 도착 알림 장소, 개별 언어 선택, 요금제·저장 공간 분리 사용량·채팅 미디어 자동 정리 토글, 패치노트 재열람, 정책 문서, 회원 탈퇴)                                                                             |
 
-- 하루 한 질문과 사서함: 각 사용자의 IANA 시간대 자정을 기준으로 오늘의 질문이 바뀌며, 내가 먼저 답해야 상대 답이 열립니다. 시차 때문에 한쪽만 먼저 답한 지난 질문은 미답변 상대의 사서함에 보관되고, 12시간 쿨다운 리마인더와 선택적 크론 푸시(`/api/cron/question-reminder`)로 답변을 알립니다.
-- 비행 모드: 브라우저에서 탑승권 바코드(IATA BCBP)를 스캔해 편명·공항·날짜만 추출하고 이름과 예약번호는 저장하지 않습니다. 비행 중에는 예정 시각과 대권 경로 기준 진행률과 남은 시간을 표시합니다.
-- 갤러리와 메모리 아틀라스: 최대 90개 사진·영상을 30장씩 자동 분할 업로드하며, 클라이언트에서 긴 변 640px(250KB 이하) WebP/JPEG 썸네일과 영상 포스터를 생성합니다. 월별 챕터 기반 에디토리얼 필름북 갤러리(뷰포트 윈도잉)와 Esri Gray Canvas 타일·Supercluster 포토스택 핀 기반 메모리 아틀라스를 제공합니다.
-- 여행 리와인드: 위치 메타데이터가 있는 사진·영상을 48시간 또는 100km 간격으로 여정(Trip)으로 나누고, 300m·2시간 이내 항목을 스팟(Stop)으로 묶어 지도 위에서 동선·폴라로이드 덱·스탬프·일시정지 상세 탐색으로 재생합니다.
-- Android 홈 화면 위젯과 다국어: Jetpack Glance 위젯이 상대의 현지 시각, 시차, 거리, 마지막 터치를 표시합니다. 한국어와 영어를 각자 독립적으로 설정하고 푸시 알림은 수신자 언어로 발송합니다.
+- **하루 한 질문과 사서함**: 각자의 IANA 시간대 자정을 기준으로 오늘의 질문이 바뀌며, 내가 먼저 답해야 상대의 답이 열립니다. 시차 때문에 한쪽만 먼저 답한 지난 질문은 미답변 상대의 사서함에 쌓이고, 12시간 쿨다운 리마인더와 선택적 크론 푸시(`/api/cron/question-reminder`)로 알려줍니다.
+- **비행 모드**: 브라우저에서 탑승권 바코드(IATA BCBP)를 스캔해 편명·공항·날짜만 추출하며, 이름과 예약번호는 저장하지 않습니다. 비행 중에는 예정 시각과 대권 경로 기준 진행률·남은 시간을 보여줍니다.
+- **갤러리와 메모리 아틀라스**: 최대 90개 사진·영상을 30장씩 자동 분할 업로드하고, 클라이언트에서 긴 변 640px(250KB 이하) WebP/JPEG 썸네일과 영상 포스터를 만듭니다. 월별 챕터 기반 에디토리얼 필름북 갤러리(뷰포트 윈도잉)와 Esri Gray Canvas 타일·Supercluster 포토스택 핀 기반 메모리 아틀라스를 제공하며, 데스크톱에서는 대형 사진 팝오버와 키보드 단축키(`Space`, `←`/`→`, `Enter`, `Esc`)를 지원합니다.
+- **여행 리와인드**: 위치 메타데이터가 있는 사진·영상을 48시간 또는 100km 간격으로 여정(Trip)으로 나누고, 300m·2시간 이내 항목을 스팟(Stop)으로 묶어 지도 위에서 동선·폴라로이드 덱·스탬프·일시정지 상세 탐색으로 재생합니다. 지도에서 핀을 고르면 해당 사진이 속한 여행으로 리와인드가 자동 동기화되며, 선택한 스팟부터 바로 재생할 수 있습니다.
+- **메타데이터 정리함과 스마트 추천**: 촬영 시각이나 위치가 비어 있거나 오기입이 의심되는 항목(EXIF 시간대 오차, 비현실적 날짜, GPS 점프 등)을 자동 탐지해 패턴별 그룹 카드로 묶어 한 번에 보정합니다. 64-bit dHash 지각 해시와 시간 근접 클러스터링을 결합해 위치와 날짜를 양방향으로 추천합니다.
+- **Android 홈 화면 위젯과 다국어**: Jetpack Glance 위젯이 상대의 현지 시각, 시차, 거리, 마지막 터치를 표시합니다. 한국어와 영어를 각자 독립적으로 고를 수 있고, 푸시 알림은 받는 사람 언어로 발송됩니다.
 
 ## 아키텍처
 
@@ -48,13 +49,13 @@ flowchart TB
   end
 
   subgraph Vercel["Next.js 16 (App Router) on Vercel (sin1)"]
-    T["tRPC v11 라우터<br/>spaceProcedure 공간 인가"]
+    T["tRPC v11 라우터<br/>spaceProcedure 접근 인가"]
     SA["RSC / Server Actions<br/>demo, account, locale, auth"]
     API["Route Handlers<br/>auth, Stripe webhook, /api/widget, /api/cron, health"]
     BG["Next.js after()<br/>푸시 알림, 데모 봇 응답, 만료 정리"]
   end
 
-  DB[("Supabase Postgres (ap-southeast-1)<br/>Prisma 7 (Vercel max 1), 22개 모델 전 테이블 RLS")]
+  DB[("Supabase Postgres (ap-southeast-1)<br/>Prisma 7 (Vercel max 1), 23개 모델 전 테이블 RLS")]
   RT["Supabase Realtime<br/>space:{id} 서버 발신 전용 / space:{id}:presence"]
   R2["Cloudflare R2<br/>pending/ 2단계 승격, SigV4 PUT, 6시간 버킷 GET"]
   STRIPE["Stripe<br/>Checkout, Portal, Webhook"]
@@ -62,7 +63,7 @@ flowchart TB
 
   W & A --> T & SA & API
   W & A -- "서명 PUT / GET" --> R2
-  W & A -- "공간 JWT (설정 시 private)" --> RT
+  W & A -- "커플 방 JWT (설정 시 private)" --> RT
   T & SA & API --> DB
   T & SA & API -- "broadcastToSpace (httpSend)" --> RT
   T & SA & API -- "HeadObject / CopyObject / Delete" --> R2
@@ -72,13 +73,13 @@ flowchart TB
   API & BG --> EXT
 ```
 
-### 공간 단위 구독과 Google Play 한국 대체 결제
+### 커플 공동 구독과 Google Play 한국 대체 결제
 
-구독은 개인이 아니라 2인 공간(`Space`, `spaceId @unique`) 단위로 적용됩니다.
+구독은 개인 계정이 아니라 커플 방(`Space`, `spaceId @unique`) 하나에 묶입니다. 둘 중 한 명만 결제하면 상대도 함께 프리미엄을 씁니다.
 
-- 결제 직렬화: `billing.createCheckoutSession`([`src/server/trpc/routers/billing.ts`](src/server/trpc/routers/billing.ts))은 트랜잭션 안에서 `pg_advisory_xact_lock(hashtext('checkout:' + spaceId))`를 잡아 공간당 Stripe Customer와 열린 Checkout 세션을 1개로 제한합니다.
-- 웹훅 원천 재조회와 중복 복구: [`src/app/api/webhooks/stripe/route.ts`](src/app/api/webhooks/stripe/route.ts)는 `stripe-signature` 검증 후 본문을 신호로만 사용하고 `stripe.subscriptions.retrieve`로 최신 상태를 다시 조회해 반영합니다. 중복 구독이 생기면 멱등키로 자동 취소하고 환불합니다.
-- Google Play 한국 대체 결제: Kotlin 플러그인([`AlternativeBillingPlugin.kt`](android/app/src/main/java/com/hamkke/app/billing/AlternativeBillingPlugin.kt), Play Billing 9.1)이 기기 지원 확인과 거래 토큰 발급을 처리하고, 서버([`src/server/play-reporting.ts`](src/server/play-reporting.ts))가 RS256 OAuth JWT로 최초 결제·갱신·환불을 Google Play Developer API에 보고합니다.
+- **결제 직렬화**: `billing.createCheckoutSession`([`src/server/trpc/routers/billing.ts`](src/server/trpc/routers/billing.ts))은 트랜잭션 안에서 `pg_advisory_xact_lock(hashtext('checkout:' + spaceId))`를 잡아 커플당 Stripe Customer와 열린 Checkout 세션을 1개로 제한합니다.
+- **웹훅 재검증과 중복 결제 복구**: [`src/app/api/webhooks/stripe/route.ts`](src/app/api/webhooks/stripe/route.ts)는 `stripe-signature` 검증 뒤 본문을 신호로만 쓰고 `stripe.subscriptions.retrieve`로 최신 상태를 다시 조회해 반영합니다. 중복 구독이 생기면 멱등키로 자동 취소하고 환불합니다.
+- **Google Play 한국 대체 결제**: Kotlin 플러그인([`AlternativeBillingPlugin.kt`](android/app/src/main/java/com/hamkke/app/billing/AlternativeBillingPlugin.kt), Play Billing 9.1)이 기기 지원 확인과 거래 토큰 발급을 맡고, 서버([`src/server/play-reporting.ts`](src/server/play-reporting.ts))가 RS256 OAuth JWT로 최초 결제·갱신·환불을 Google Play Developer API에 보고합니다.
 
 | 항목      | 무료 | 프리미엄  |
 | --------- | ---- | --------- |
@@ -87,21 +88,21 @@ flowchart TB
 | 만남 지도 | 20곳 | 제한 없음 |
 | 저장 공간 | 1GB  | 20GB      |
 
-결제 기능은 구현과 테스트를 마쳤으며 현재 `PREMIUM_OPEN` 환경 변수로 유료 플랜 노출을 비활성화해 두었습니다. `QUOTA_BYPASS_EMAILS`에 등록된 사용자가 속한 공간은 두 멤버 모두 무료 한도를 우회합니다([`src/lib/plan.ts`](src/lib/plan.ts)).
+결제 기능은 구현과 테스트를 마쳤으며 현재 `PREMIUM_OPEN` 환경 변수로 유료 플랜 노출을 닫아 두었습니다. `QUOTA_BYPASS_EMAILS`에 등록된 사용자가 속한 커플은 두 사람 모두 무료 한도를 우회합니다([`src/lib/plan.ts`](src/lib/plan.ts)).
 
-### 2단계 R2 업로드, 썸네일 생성 및 용량 관리
+### 2단계 R2 업로드, 메타데이터 파싱 및 용량 관리
 
-- SigV4 크기 바인딩과 6시간 버킷 캐싱: [`src/lib/r2.ts`](src/lib/r2.ts)는 `S3Client` 싱글톤을 유지하며 `PutObjectCommand`에 `ContentLength`를 바인딩합니다(사진 10MB, 음성 5MB, 영상 100MB, 썸네일 250KB). 조회용 Presigned GET URL은 6시간 UTC 버킷으로 정렬된 결정적 서명(만료 12시간, `Cache-Control: private, max-age=21600, immutable`)을 발급해 브라우저 HTTP 캐시 적중률을 유지합니다.
-- 2단계 `pending/` 승격과 SHA-256 중복 공유: 업로드는 항상 `pending/{folder}/{spaceId}/{uuid}`로 먼저 올라갑니다([`src/server/uploads.ts`](src/server/uploads.ts)). 클라이언트가 순차 SHA-256 해싱 후 R2 PUT(최대 3병렬)과 DB 등록(직렬 1개)을 파이프라이닝하면([`src/lib/upload-queue.ts`](src/lib/upload-queue.ts)), 서버가 `pg_advisory_xact_lock` 안에서 중복·한도 확인, `HeadObject` 실존·크기·MIME 검증, 정규 경로 복사 후 DB 행을 생성합니다. 추억과 채팅에 같은 해시 파일이 올라오면 R2 객체를 공유해 용량을 중복 차감하지 않으며, 삭제 시 참조가 0건일 때만 R2 객체를 지웁니다.
-- 저장 공간 자동 정리: 사용자가 설정에서 옵트인하면([`src/server/storage-quota.ts`](src/server/storage-quota.ts)) 용량 초과 시 추억과 동일한 해시의 채팅 미디어부터 무손실 대체하고, 부족하면 오래된 채팅 미디어만 FIFO 순으로 정리합니다(추억과 텍스트 메시지는 건드리지 않음).
-- 스트리밍 메타데이터 파싱과 백필: 순수 TypeScript 바이트 파서([`src/lib/media-metadata.ts`](src/lib/media-metadata.ts))가 JPEG/PNG/WebP EXIF와 MP4/MOV ISOBMFF 박스 헤더(`moov`)를 부분 읽기(`Range`)로 파싱해 촬영 시각·GPS·해상도·길이를 추출합니다. GPS가 빠진 사진은 같은 공간의 시간 근접 사진(30분·1시간·3시간)을 기준으로 위치를 제안합니다([`src/lib/moment-location-sync.ts`](src/lib/moment-location-sync.ts)). 기존 레거시 원본의 썸네일은 클라이언트 백필 훅과 로컬 CLI([`scripts/backfill-moment-thumbs.mts`](scripts/backfill-moment-thumbs.mts))로 보완합니다.
+- **SigV4 크기 바인딩과 6시간 버킷 캐싱**: [`src/lib/r2.ts`](src/lib/r2.ts)는 `S3Client` 싱글톤을 유지하며 `PutObjectCommand`에 `ContentLength`를 바인딩합니다(사진 10MB, 음성 5MB, 영상 100MB, 썸네일 250KB). 조회용 Presigned GET URL은 6시간 UTC 버킷으로 정렬된 결정적 서명(만료 12시간, `Cache-Control: private, max-age=21600, immutable`)을 발급해 브라우저 HTTP 캐시 적중률을 유지합니다.
+- **2단계 `pending/` 승격과 SHA-256 중복 공유**: 업로드는 항상 `pending/{folder}/{spaceId}/{uuid}`로 먼저 올라갑니다([`src/server/uploads.ts`](src/server/uploads.ts)). 클라이언트가 순차 SHA-256 해싱 후 R2 PUT(최대 3병렬)과 DB 등록(직렬 1개)을 파이프라이닝하면([`src/lib/upload-queue.ts`](src/lib/upload-queue.ts)), 서버가 `pg_advisory_xact_lock` 안에서 중복·한도 확인, `HeadObject` 실존·크기·MIME 검증, 정규 경로 복사 뒤 DB 행을 생성합니다. 기억과 채팅에 같은 해시 파일이 올라오거나 채팅 사진을 기억으로 승격하면 R2 객체를 그대로 공유해 용량을 중복 차감하지 않으며, 삭제 시 참조가 0건일 때만 R2 객체를 지웁니다.
+- **저장 공간 자동 정리**: 사용자가 설정에서 옵트인하면([`src/server/storage-quota.ts`](src/server/storage-quota.ts)) 용량 초과 시 기억과 동일한 해시의 채팅 미디어부터 무손실 대체하고, 부족하면 오래된 채팅 미디어만 FIFO 순으로 정리합니다(기억과 텍스트 메시지는 건드리지 않음).
+- **스트리밍 메타데이터 파싱·이상치 탐지·스마트 추천**: 순수 TypeScript 바이트 파서([`src/lib/media-metadata.ts`](src/lib/media-metadata.ts))가 JPEG/PNG/WebP EXIF와 MP4/MOV ISOBMFF 박스 헤더(`moov`)를 부분 읽기(`Range`)로 파싱해 촬영 시각·GPS·해상도·길이를 추출합니다. 시간대 오차·비현실적 날짜·GPS 점프는 이상치 엔진([`src/lib/moment-meta-anomaly.ts`](src/lib/moment-meta-anomaly.ts))이 자동 탐지하고, 64-bit dHash 지각 해시([`src/lib/media-fingerprint.ts`](src/lib/media-fingerprint.ts))와 시간 근접 클러스터링([`src/lib/moment-location-sync.ts`](src/lib/moment-location-sync.ts))으로 위치와 날짜를 양방향 추천합니다. 레거시 원본 썸네일은 클라이언트 백필 훅과 로컬 CLI([`scripts/backfill-moment-thumbs.mts`](scripts/backfill-moment-thumbs.mts))로 보완합니다.
 
-### 다계층 공간 격리와 운영 설계
+### 데이터 격리와 운영 설계
 
-- 애플리케이션·DB 이중 격리: 페어링, 헬스체크, 사용자 범위 설정을 제외한 모든 공간 API는 `spaceProcedure`([`src/server/trpc/init.ts`](src/server/trpc/init.ts))에서 활성 멤버십을 검증합니다. DB는 마이그레이션으로 22개 전 테이블에 RLS를 활성화하고 `anon`/`authenticated` 권한을 회수했으며, [`src/server/db-security.test.ts`](src/server/db-security.test.ts)가 CI마다 RLS 누락 테이블을 차단합니다.
-- 이중 채널 Realtime: [`src/server/realtime-token.ts`](src/server/realtime-token.ts)가 `space_id` 클레임이 포함된 1시간 만료 ES256 JWT를 발급합니다. `space:{id}`는 서버만 `httpSend()`로 발신하고, `space:{id}:presence`만 프레즌스·입력 중 표시에 사용합니다(`SUPABASE_JWT_PRIVATE_KEY` 미설정 시 공개 채널 폴백).
-- 서버리스 풀과 탭 전환: Vercel 리전을 `sin1`([`vercel.json`](vercel.json))으로 고정하고, 프로덕션 Prisma 풀을 `max: 1` 싱글톤으로 제한해 Supabase Session pooler 커넥션 경합을 방지합니다([`src/lib/prisma.ts`](src/lib/prisma.ts)). 하단 3개 탭은 TanStack Query 캐시(`staleTime: 60s`)와 Broadcast 직접 갱신으로 전환 시 DB 조회를 생략합니다.
-- 레이트리밋·위치정보법·오류 스크러빙: 별도 Redis 없이 `pg_advisory_xact_lock` 기반 슬라이딩 윈도우로 레이트리밋을 처리합니다([`src/server/rate-limit.ts`](src/server/rate-limit.ts)). 위치 제공 기록은 시간당 1행 업서트, 186일 정리, 30일 묶음 고지를 구현했고([`src/server/location-provision.ts`](src/server/location-provision.ts)), Sentry 전송 전 이메일·메시지·좌표·토큰을 제거합니다([`src/lib/sentry-scrub.ts`](src/lib/sentry-scrub.ts)).
+- **애플리케이션·DB 이중 격리**: 페어링, 헬스체크, 사용자 범위 설정을 제외한 모든 커플 API는 `spaceProcedure`([`src/server/trpc/init.ts`](src/server/trpc/init.ts))에서 활성 멤버십을 검증합니다. DB는 마이그레이션으로 23개 전 테이블에 RLS를 활성화하고 `anon`/`authenticated` 권한을 회수했으며, [`src/server/db-security.test.ts`](src/server/db-security.test.ts)가 CI마다 RLS 누락 테이블을 차단합니다.
+- **이중 채널 Realtime**: [`src/server/realtime-token.ts`](src/server/realtime-token.ts)가 `space_id` 클레임이 포함된 1시간 만료 ES256 JWT를 발급합니다. `space:{id}`는 서버만 `httpSend()`로 발신하고, `space:{id}:presence`만 프레즌스·입력 중 표시에 사용합니다(`SUPABASE_JWT_PRIVATE_KEY` 미설정 시 공개 채널 폴백).
+- **서버리스 풀과 탭 전환**: Vercel 리전을 `sin1`([`vercel.json`](vercel.json))으로 고정하고, 프로덕션 Prisma 풀을 `max: 1` 싱글톤으로 제한해 Supabase Session pooler 커넥션 경합을 방지합니다([`src/lib/prisma.ts`](src/lib/prisma.ts)). 하단 3개 탭은 TanStack Query 캐시(`staleTime: 60s`)와 Broadcast 직접 갱신으로 전환 시 불필요한 DB 조회를 줄입니다.
+- **레이트리밋·위치정보법·오류 스크러빙**: 별도 Redis 없이 `pg_advisory_xact_lock` 기반 슬라이딩 윈도우로 레이트리밋을 처리합니다([`src/server/rate-limit.ts`](src/server/rate-limit.ts)). 위치 제공 기록은 시간당 1행 업서트, 186일 정리, 30일 묶음 고지를 구현했고([`src/server/location-provision.ts`](src/server/location-provision.ts)), Sentry 전송 전 이메일·메시지·좌표·토큰을 제거합니다([`src/lib/sentry-scrub.ts`](src/lib/sentry-scrub.ts)).
 
 ### CI/CD 파이프라인
 
@@ -171,7 +172,7 @@ Stripe 비밀키가 없는 로컬과 CI에서도 `verify`와 `test:e2e`는 내�
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 프레임워크      | Next.js 16 (App Router), React 19, TypeScript                                                                                                                                        |
 | API·상태        | tRPC v11, TanStack Query, Zod, Zustand, ky, p-retry                                                                                                                                  |
-| DB·인증         | PostgreSQL (Supabase), Prisma 7 (모델 22개, 마이그레이션 37개), Auth.js, jose                                                                                                        |
+| DB·인증         | PostgreSQL (Supabase), Prisma 7 (모델 23개, 마이그레이션 40개), Auth.js, jose                                                                                                        |
 | 실시간·스토리지 | Supabase Realtime (Broadcast, Presence), Cloudflare R2                                                                                                                               |
 | 결제·알림·관측  | Stripe, Google Play Billing 9.1 (한국 대체 결제), FCM, Resend, Sentry                                                                                                                |
 | UI·지도·다국어  | Tailwind CSS v4, shadcn/ui (Radix), Vaul, Sonner, Motion, react-leaflet, Supercluster, Esri Gray Canvas, next-intl, `@date-fns/tz`, `es-hangul`, `@noble/hashes`, `barcode-detector` |
@@ -180,14 +181,14 @@ Stripe 비밀키가 없는 로컬과 CI에서도 `verify`와 `test:e2e`는 내�
 ```text
 src/app/         페이지 및 Route Handlers (login, demo, onboarding, home, legal, account, api)
 src/components/  공용 UI, 브랜드 로고, 로케일 전환, 라이트박스, 위치 선택 지도
-src/server/      tRPC 라우터, 공간 인가, 레이트리밋, 업로드 승격, 스토리지 정리, 데모, 위치 제공 기록, Play 보고
-src/lib/         순수 계산 (시간대, 비행, BCBP, 지오펜스, 리와인드, 썸네일, EXIF/ISOBMFF 파서, 조사, 스크러빙) 및 외부 클라이언트
+src/server/      tRPC 라우터, 커플 접근 인가, 레이트리밋, 업로드 승격, 스토리지 정리, 데모, 위치 제공 기록, Play 보고
+src/lib/         순수 계산 (시간대, 비행, BCBP, 지오펜스, 리와인드, 썸네일, EXIF/ISOBMFF 파서, 지각 해시, 이상치 탐지, 조사, 스크러빙) 및 외부 클라이언트
 src/i18n/        한영 번역 리졸버 및 로케일 설정
 messages/        한영 번역 사전 (ko.json, en.json)
 src/trpc/        tRPC 서버·클라이언트 및 QueryClient 설정
 src/data/        공항 좌표 데이터 (airports.json)
 src/legal/       개인정보처리방침, 이용약관, 위치기반서비스 약관
-prisma/          스키마 (22개 모델) 및 마이그레이션 (37개)
+prisma/          스키마 (23개 모델) 및 마이그레이션 (40개)
 android/         Capacitor 셸, Jetpack Glance 홈 위젯, 한국 대체 결제 플러그인 (Kotlin)
 scripts/         개발 시드, 썸네일 백필 CLI, Stripe 시뮬레이터, 배포 스모크, CI 하네스
 docs/            상용 전환 비용 모델(OPERATING_COST.md) 및 설계 문서
