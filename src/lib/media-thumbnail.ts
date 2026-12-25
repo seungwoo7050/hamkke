@@ -1,3 +1,4 @@
+import { computeDHashFromCanvasSource } from "./media-fingerprint";
 import { MAX_THUMB_BYTES, THUMB_MAX_EDGE, type ThumbImageType } from "./upload-limits";
 
 export type GeneratedThumbnail = {
@@ -5,6 +6,11 @@ export type GeneratedThumbnail = {
   contentType: ThumbImageType;
   width: number;
   height: number;
+};
+
+export type VideoPosterWithHashes = {
+  poster: GeneratedThumbnail | null;
+  visualHashes: string[];
 };
 
 const THUMB_QUALITY_PRIMARY = 0.78;
@@ -224,15 +230,17 @@ export async function generateImageThumbnail(
 }
 
 /**
- * 영상 Blob 또는 CORS-enabled URL에서 0.1s 지점 첫 프레임 포스터(640px WebP/JPEG)를 추출한다.
- * 4초 하드 타임아웃과 즉시 디코더 해제를 보장해 업로드·스크롤을 절대 막지 않는다.
+ * 영상 Blob 또는 CORS-enabled URL에서 0.1s 포스터(640px)와 최대 3개의 키프레임(20%/50%/80%)
+ * 64-bit dHash를 단일 디코더 세션에서 추출한다. 시킹 실패 시 포스터 프레임 해시로 폴백한다.
  */
-export async function extractVideoPoster(
+export async function extractVideoPosterAndHashes(
   source: Blob | string,
   maxEdge = THUMB_MAX_EDGE,
   timeoutMs = VIDEO_POSTER_TIMEOUT_MS,
-): Promise<GeneratedThumbnail | null> {
-  if (typeof document === "undefined" || typeof URL === "undefined") return null;
+): Promise<VideoPosterWithHashes> {
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return { poster: null, visualHashes: [] };
+  }
   return withThumbDecodeLock(async () => {
     const isBlob = typeof source !== "string";
     const srcUrl = isBlob ? URL.createObjectURL(source) : source;
@@ -253,6 +261,30 @@ export async function extractVideoPoster(
       video.load();
       if (isBlob) URL.revokeObjectURL(srcUrl);
     };
+
+    const seekTo = (sec: number, perSeekMs = 1500): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (Math.abs(video.currentTime - sec) <= 0.02 && video.readyState >= 2) {
+          resolve(true);
+          return;
+        }
+        const timer = setTimeout(() => {
+          video.onseeked = null;
+          resolve(false);
+        }, perSeekMs);
+        video.onseeked = () => {
+          clearTimeout(timer);
+          video.onseeked = null;
+          resolve(true);
+        };
+        try {
+          video.currentTime = sec;
+        } catch {
+          clearTimeout(timer);
+          video.onseeked = null;
+          resolve(false);
+        }
+      });
 
     try {
       const ready = await new Promise<boolean>((resolve) => {
@@ -287,19 +319,49 @@ export async function extractVideoPoster(
       });
 
       if (!ready || video.videoWidth <= 0 || video.videoHeight <= 0) {
-        return null;
+        return { poster: null, visualHashes: [] };
       }
 
-      return await encodeSourceToThumb(
+      const poster = await encodeSourceToThumb(
         (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h),
         video.videoWidth,
         video.videoHeight,
         maxEdge,
       );
+
+      const hashes: string[] = [];
+      const dur = Number.isFinite(video.duration) && video.duration > 0.5 ? video.duration : 0;
+      if (dur > 0) {
+        for (const ratio of [0.2, 0.5, 0.8]) {
+          const ok = await seekTo(dur * ratio);
+          if (!ok) continue;
+          const h = computeDHashFromCanvasSource(video);
+          if (h && !hashes.includes(h)) hashes.push(h);
+        }
+      }
+      if (hashes.length === 0) {
+        const fallbackHash = computeDHashFromCanvasSource(video);
+        if (fallbackHash) hashes.push(fallbackHash);
+      }
+
+      return { poster, visualHashes: hashes.slice(0, 3) };
     } catch {
-      return null;
+      return { poster: null, visualHashes: [] };
     } finally {
       cleanup();
     }
   });
+}
+
+/**
+ * 영상 Blob 또는 CORS-enabled URL에서 0.1s 지점 첫 프레임 포스터(640px WebP/JPEG)를 추출한다.
+ * 4초 하드 타임아웃과 즉시 디코더 해제를 보장해 업로드·스크롤을 절대 막지 않는다.
+ */
+export async function extractVideoPoster(
+  source: Blob | string,
+  maxEdge = THUMB_MAX_EDGE,
+  timeoutMs = VIDEO_POSTER_TIMEOUT_MS,
+): Promise<GeneratedThumbnail | null> {
+  const { poster } = await extractVideoPosterAndHashes(source, maxEdge, timeoutMs);
+  return poster;
 }
