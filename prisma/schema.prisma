@@ -299,6 +299,24 @@ enum MediaKind {
   video
 }
 
+enum MetaReviewStatus {
+  normal
+  suspect
+  verified
+}
+
+enum MetaFieldSource {
+  exif
+  manual
+  synced
+  inferred
+}
+
+enum TakenAtPrecision {
+  exact
+  dateOnly
+}
+
 model Moment {
   id          String    @id @default(cuid())
   spaceId     String
@@ -315,18 +333,28 @@ model Moment {
   fileHash    String?
   caption     String?
   // EXIF/MP4 메타데이터 또는 사용자가 직접 보완한 촬영 시각·위치·원본 비율.
-  takenAt     DateTime?
-  lat         Float?
-  lng         Float?
-  placeName   String?
-  width             Int?
-  height            Int?
-  durationSec       Int?
-  // 기존 R2 원본 파일 메타데이터 1회 스캔 완료 시각(멱등 마커).
-  metadataScannedAt DateTime?
+  takenAt              DateTime?
+  takenAtPrecision     TakenAtPrecision @default(exact)
+  takenAtSource        MetaFieldSource?
+  lat                  Float?
+  lng                  Float?
+  placeName            String?
+  locationSource       MetaFieldSource?
+  width                Int?
+  height               Int?
+  durationSec          Int?
+  // 메타데이터 검증 상태·신고 필드·확인 시각·시각 지문(64-bit dHash hex, 최대 3개).
+  metaStatus           MetaReviewStatus @default(normal)
+  metaFlaggedFields    String[]         @default([])
+  metaFlaggedReason    String?
+  metaVerifiedAt       DateTime?
+  // 기존 R2 원본 파일 메타데이터 1회 스캔 완료/영구 실패 마커(멱등성 보장).
+  metadataScannedAt    DateTime?
+  metadataScanFailedAt DateTime?
   // 레거시 썸네일 백필 시도/영구 실패 마커(미지원 코덱 무한 재시도 방지).
-  thumbAttemptedAt  DateTime?
-  createdAt         DateTime  @default(now())
+  thumbAttemptedAt     DateTime?
+  visualHashes         String[]         @default([])
+  createdAt            DateTime         @default(now())
 
   space    Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   uploader User  @relation(fields: [uploaderId], references: [id])
@@ -334,6 +362,7 @@ model Moment {
   @@index([spaceId, createdAt])
   @@index([spaceId, takenAt])
   @@index([spaceId, metadataScannedAt])
+  @@index([spaceId, metaStatus])
   @@index([spaceId, fileHash])
 }
 
