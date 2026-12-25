@@ -479,7 +479,12 @@
     "rewindJumpDeparture": "Departure",
     "rewindJumpArrival": "Arrival",
     "rewindInspectFilmstrip": "Browse stop photos",
-    "rewindOpenLightbox": "Open full view"
+    "rewindOpenLightbox": "Open full view",
+    "takenTimeOptionalLabel": "Time (optional)",
+    "deleteConfirmTitle": "Delete this memory?",
+    "deleteConfirmDesc": "Deleted photos and videos cannot be restored.",
+    "cancel": "Cancel",
+    "syncFromPartnerShort": "Partner photo"
   },
   "meetups": {
     "title": "Places we've been",

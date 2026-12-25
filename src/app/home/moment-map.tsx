@@ -51,10 +51,14 @@ export type MapMoment = {
   mediaKind: "image" | "video";
   caption: string | null;
   takenAt: Date | string | null;
+  takenAtPrecision?: "exact" | "dateOnly";
   createdAt: Date | string;
   lat: number | null;
   lng: number | null;
   placeName: string | null;
+  metaStatus?: "normal" | "suspect" | "verified";
+  metaFlaggedFields?: string[];
+  metaFlaggedReason?: string | null;
   uploaderId: string;
 };
 

@@ -1,10 +1,11 @@
-import { dateOnly } from "@/lib/datetime";
+import { momentYmd, type MomentDatePrecision } from "@/lib/datetime";
 
 export type EditorialMoment = {
   id: string;
   mediaKind: "image" | "video";
   caption: string | null;
   takenAt: Date | string | null;
+  takenAtPrecision?: MomentDatePrecision;
   createdAt: Date | string;
   placeName: string | null;
   width: number | null;
@@ -137,10 +138,12 @@ export function buildStoryChapters<T extends EditorialMoment>(
   moments: readonly T[],
   {
     sort,
+    timeZone = "Asia/Seoul",
     formatYearMonth,
     formatPlacesMore,
   }: {
     sort: "takenAt" | "createdAt";
+    timeZone?: string;
     formatYearMonth: (y: number, m: number) => string;
     formatPlacesMore: (first: string, restCount: number) => string;
   },
@@ -154,7 +157,9 @@ export function buildStoryChapters<T extends EditorialMoment>(
   } else {
     const byMonth = new Map<string, { key: string; yearMonthLabel: string; items: T[] }>();
     for (const m of moments) {
-      const ymd = dateOnly(m.takenAt ?? m.createdAt);
+      const ymd = m.takenAt
+        ? momentYmd(m.takenAt, m.takenAtPrecision ?? "exact", timeZone)
+        : momentYmd(m.createdAt, "exact", timeZone);
       const key = `${ymd.y}-${String(ymd.m).padStart(2, "0")}`;
       let group = byMonth.get(key);
       if (!group) {

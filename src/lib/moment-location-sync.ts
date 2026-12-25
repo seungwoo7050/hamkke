@@ -1,7 +1,7 @@
 // 같은 스페이스 안에서 비슷한 시각·장소·시각적 유사도(64-bit dHash)를 바탕으로
 // 비어 있거나 오기입이 의심(suspect)되는 촬영일·위치를 양방향으로 추천하는 순수 엔진.
 
-import { partsIn } from "@/lib/datetime";
+import { momentYmd, type MomentDatePrecision } from "@/lib/datetime";
 import { distanceKm } from "@/lib/geo";
 import { bestVisualMatchDistance, type VisualEmbeddingMatch } from "@/lib/media-fingerprint";
 
@@ -115,8 +115,8 @@ const VISUAL_MAX_HAMMING = 14;
 const VISUAL_TOP_K = 8;
 const VISUAL_STRONG_DIST = 8;
 
-function dayKeyIn(date: Date, timeZone: string): string {
-  const { y, m, d } = partsIn(date, timeZone);
+function dayKeyIn(date: Date, timeZone: string, precision: MomentDatePrecision = "exact"): string {
+  const { y, m, d } = momentYmd(date, precision, timeZone);
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
@@ -367,9 +367,11 @@ export function computeMetadataSuggestions({
 
       if (target.takenAtPrecision === "dateOnly") {
         // dateOnly는 분 단위 창을 쓰지 않고 같은 달력 날짜의 공간 클러스터를 추천한다.
-        const targetDay = dayKeyIn(target.takenAt, timeZone);
+        const targetDay = dayKeyIn(target.takenAt, timeZone, "dateOnly");
         const sameDayAnchors = validAnchors.filter(
-          (a) => a.id !== target.id && dayKeyIn(a.takenAt, timeZone) === targetDay,
+          (a) =>
+            a.id !== target.id &&
+            dayKeyIn(a.takenAt, timeZone, a.takenAtPrecision ?? "exact") === targetDay,
         );
         if (sameDayAnchors.length > 0) {
           const clusters: Array<{
@@ -679,7 +681,7 @@ export function computeMetadataSuggestions({
           weightSum: number;
         }> = [];
         for (const n of topK) {
-          const day = dayKeyIn(n.anchor.takenAt, timeZone);
+          const day = dayKeyIn(n.anchor.takenAt, timeZone, n.anchor.takenAtPrecision ?? "exact");
           const existing = clusters.find(
             (c) =>
               c.day === day &&

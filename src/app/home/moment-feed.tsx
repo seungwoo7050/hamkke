@@ -42,9 +42,14 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { useFormat } from "@/i18n/use-format";
-import { dateOnly } from "@/lib/datetime";
+import { composeMomentTakenAt, momentDateInputValue, momentTimeInputValue } from "@/lib/datetime";
+import { computeImageVisualHashes } from "@/lib/media-fingerprint";
 import { extractMediaMetadata } from "@/lib/media-metadata";
-import { extractVideoPoster, generateImageThumbnail, yieldToMain } from "@/lib/media-thumbnail";
+import {
+  extractVideoPosterAndHashes,
+  generateImageThumbnail,
+  yieldToMain,
+} from "@/lib/media-thumbnail";
 import {
   DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   LOCATION_SYNC_WINDOW_OPTIONS,
@@ -81,7 +86,7 @@ import {
 } from "./memories/moment-gallery";
 import { EmptyRow } from "./memories/section";
 import { useThumbnailBackfill } from "./memories/use-thumbnail-backfill";
-import { usePartnerName, useSpace } from "./space-context";
+import { useMyTimeZone, usePartnerName, useSpace } from "./space-context";
 import { UpgradeHint } from "./upgrade-hint";
 
 const LocationPickerMap = dynamic(
@@ -97,11 +102,6 @@ type LocationSuggestionItem =
 type ViewMode = "story" | "grid" | "map" | "missingMeta";
 type SortMode = "takenAt" | "createdAt";
 
-function ymdToValue(stored: Date | string) {
-  const { y, m, d } = dateOnly(stored);
-  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-}
-
 function formatVideoDuration(sec: number) {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -112,6 +112,7 @@ export function MomentFeed() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { currentUserId } = useSpace();
+  const userTimeZone = useMyTimeZone();
   const partnerName = usePartnerName();
   const t = useTranslations("moments");
   const tc = useTranslations("common");
@@ -146,7 +147,7 @@ export function MomentFeed() {
   });
   const suggestionsQuery = useQuery({
     ...trpc.moment.locationSuggestions.queryOptions({ windowMinutes: syncWindow }),
-    enabled: view === "missingMeta" || editing !== null,
+    enabled: view === "missingMeta",
   });
 
   const invalidateMoments = useCallback(() => {
@@ -209,7 +210,7 @@ export function MomentFeed() {
 
   useThumbnailBackfill({
     moments,
-    enabled: view === "story" || view === "grid",
+    enabled: view === "story" || view === "grid" || view === "missingMeta",
     onBackfilled: handleThumbBackfilled,
   });
 
@@ -220,10 +221,6 @@ export function MomentFeed() {
   const selectedSuggestions = useMemo(
     () => suggestions.filter((s) => !excludedSuggestionIds.has(s.momentId)),
     [suggestions, excludedSuggestionIds],
-  );
-  const editingSuggestion = useMemo(
-    () => (editing ? (suggestions.find((s) => s.momentId === editing.id) ?? null) : null),
-    [editing, suggestions],
   );
 
   function syncWindowLabel(minutes: LocationSyncWindowMinutes) {
@@ -291,10 +288,11 @@ export function MomentFeed() {
     () =>
       buildStoryChapters(moments, {
         sort,
+        timeZone: userTimeZone,
         formatYearMonth: (y, m) => fmt.yearMonth(y, m),
         formatPlacesMore: (first, rest) => t("chapterPlacesMore", { first, rest }),
       }),
-    [moments, sort, fmt, t],
+    [moments, sort, userTimeZone, fmt, t],
   );
 
   const lightboxItems = useMemo<LightboxItem[]>(() => {
@@ -307,6 +305,7 @@ export function MomentFeed() {
       caption: m.caption,
       uploaderLabel: m.uploaderId === currentUserId ? tc("me") : partnerName,
       takenAt: m.takenAt,
+      takenAtPrecision: m.takenAtPrecision,
       createdAt: m.createdAt,
       placeName: m.placeName,
       lat: m.lat,
@@ -635,14 +634,23 @@ export function MomentFeed() {
                   type="button"
                   size="sm"
                   disabled={selectedSuggestions.length === 0 || applySuggestionsMutation.isPending}
-                  onClick={() =>
-                    applySuggestionsMutation.mutate({
-                      items: selectedSuggestions.map((s) => ({
+                  onClick={async () => {
+                    const batches = chunkArray(
+                      selectedSuggestions.map((s) => ({
                         momentId: s.momentId,
                         anchorId: s.anchorId,
                       })),
-                    })
-                  }
+                      100,
+                    );
+                    let totalApplied = 0;
+                    for (const items of batches) {
+                      const res = await applySuggestionsMutation.mutateAsync({ items });
+                      totalApplied += res.applied;
+                    }
+                    if (batches.length > 1 && totalApplied > 0) {
+                      toast(t("syncAppliedToast", { count: totalApplied }));
+                    }
+                  }}
                 >
                   {applySuggestionsMutation.isPending ? (
                     <Loader2 className="size-4 animate-spin" />
@@ -730,6 +738,7 @@ export function MomentFeed() {
       <MediaLightbox
         items={lightboxItems}
         index={lightboxState?.index ?? null}
+        timeZone={userTimeZone}
         onIndexChange={(nextIndex) =>
           setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
         }
@@ -760,8 +769,7 @@ export function MomentFeed() {
               <MomentEditForm
                 key={editing.id}
                 moment={editing}
-                suggestion={editingSuggestion}
-                partnerName={partnerName}
+                timeZone={userTimeZone}
                 onDone={() => setEditing(null)}
                 onSaved={invalidateMoments}
               />
@@ -791,6 +799,7 @@ type MomentQueueItem = {
   width: number | null;
   height: number | null;
   durationSec: number | null;
+  visualHashes: string[];
   status: MomentQueueStatus;
   error?: string;
 };
@@ -801,6 +810,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
   const trpcClient = useTRPCClient();
   const t = useTranslations("moments");
   const { me } = useLocationSharing();
+  const userTimeZone = useMyTimeZone();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
@@ -818,6 +828,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
   const [activeChunk, setActiveChunk] = useState<{ current: number; total: number } | null>(null);
   const [caption, setCaption] = useState("");
   const [takenDate, setTakenDate] = useState<string>("");
+  const [takenTime, setTakenTime] = useState<string>("");
   const [exactTakenAt, setExactTakenAt] = useState<Date | null>(null);
   const [placeName, setPlaceName] = useState("");
   const [point, setPoint] = useState<LatLngPoint | null>(null);
@@ -918,14 +929,20 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         }
         if (fileHash) existingHashes.add(fileHash);
 
-        const meta = await extractMediaMetadata(entry.file);
+        const meta = await extractMediaMetadata(entry.file, userTimeZone);
         const slotIndex = items.length + prepared.length;
         const canPreview = slotIndex < MAX_MOMENT_PREVIEW_THUMBS;
 
-        const thumb =
-          entry.kind === "image"
-            ? await generateImageThumbnail(entry.file)
-            : await extractVideoPoster(entry.file);
+        let thumb = null;
+        let visualHashes: string[] = [];
+        if (entry.kind === "image") {
+          thumb = await generateImageThumbnail(entry.file);
+          visualHashes = await computeImageVisualHashes(thumb?.blob ?? entry.file);
+        } else {
+          const videoRes = await extractVideoPosterAndHashes(entry.file);
+          thumb = videoRes.poster;
+          visualHashes = videoRes.visualHashes;
+        }
 
         let previewUrl: string | null = null;
         if (canPreview) {
@@ -951,6 +968,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
           width: meta.width ?? thumb?.width ?? null,
           height: meta.height ?? thumb?.height ?? null,
           durationSec: meta.durationSec,
+          visualHashes,
         });
 
         await yieldToMain();
@@ -992,10 +1010,12 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         const only = merged[0]!;
         if (only.takenAt) {
           setExactTakenAt(only.takenAt);
-          setTakenDate(ymdToValue(only.takenAt));
+          setTakenDate(momentDateInputValue(only.takenAt, "exact", userTimeZone));
+          setTakenTime(momentTimeInputValue(only.takenAt, "exact", userTimeZone));
         } else {
           setExactTakenAt(null);
           setTakenDate("");
+          setTakenTime("");
         }
         if (only.lat !== null && only.lng !== null) {
           setPoint({ lat: only.lat, lng: only.lng });
@@ -1032,10 +1052,12 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
     let totalPruned = 0;
     let totalDeduped = 0;
 
-    const fallbackTakenAt = takenDate
-      ? exactTakenAt && ymdToValue(exactTakenAt) === takenDate
-        ? exactTakenAt.toISOString()
-        : `${takenDate}T12:00:00.000Z`
+    const fallbackComposed = takenDate
+      ? exactTakenAt &&
+        momentDateInputValue(exactTakenAt, "exact", userTimeZone) === takenDate &&
+        momentTimeInputValue(exactTakenAt, "exact", userTimeZone) === takenTime
+        ? { takenAt: exactTakenAt.toISOString(), takenAtPrecision: "exact" as const, isExif: true }
+        : { ...composeMomentTakenAt(takenDate, takenTime, userTimeZone), isExif: false }
       : null;
 
     const releaseWakeLock = await acquireScreenWakeLock();
@@ -1102,17 +1124,44 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
         },
         register: async (item, uploaded) => {
           const isSingle = items.length === 1;
+          const hasItemExifTime = !isSingle && item.takenAt !== null;
           const resolvedTakenAt = isSingle
-            ? fallbackTakenAt
-            : (item.takenAt?.toISOString() ?? fallbackTakenAt);
+            ? (fallbackComposed?.takenAt ?? null)
+            : (item.takenAt?.toISOString() ?? fallbackComposed?.takenAt ?? null);
+          const resolvedPrecision = isSingle
+            ? (fallbackComposed?.takenAtPrecision ?? "exact")
+            : hasItemExifTime
+              ? "exact"
+              : (fallbackComposed?.takenAtPrecision ?? "exact");
+          const resolvedTakenAtSource: "exif" | "manual" | undefined = resolvedTakenAt
+            ? isSingle
+              ? fallbackComposed?.isExif
+                ? "exif"
+                : "manual"
+              : hasItemExifTime
+                ? "exif"
+                : "manual"
+            : undefined;
           const resolvedLat = isSingle ? (point?.lat ?? null) : (item.lat ?? point?.lat ?? null);
           const resolvedLng = isSingle ? (point?.lng ?? null) : (item.lng ?? point?.lng ?? null);
+          const resolvedLocationSource: "exif" | "manual" | undefined =
+            resolvedLat !== null && resolvedLng !== null
+              ? item.lat !== null && !isSingle
+                ? "exif"
+                : point && (isSingle || item.lat === null)
+                  ? "manual"
+                  : "exif"
+              : undefined;
           const metaPayload = {
             caption: caption.trim() || undefined,
             takenAt: resolvedTakenAt,
+            takenAtPrecision: resolvedPrecision,
+            takenAtSource: resolvedTakenAtSource,
             lat: resolvedLat,
             lng: resolvedLng,
             placeName: placeName.trim() || null,
+            locationSource: resolvedLocationSource,
+            visualHashes: item.visualHashes,
             width: item.width,
             height: item.height,
             durationSec: item.durationSec,
@@ -1461,7 +1510,7 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
           />
 
           {takenDate ? (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <DateField
                 label={t("takenDateLabel")}
                 value={takenDate}
@@ -1471,16 +1520,31 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
                 }}
                 alwaysShowYear
               />
-              <button
-                type="button"
-                onClick={() => {
-                  setTakenDate("");
-                  setExactTakenAt(null);
-                }}
-                className="text-muted-foreground hover:text-foreground self-end text-xs"
-              >
-                {t("clearDate")}
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-muted-foreground flex items-center gap-2 text-xs">
+                  <span>{t("takenTimeOptionalLabel")}</span>
+                  <input
+                    type="time"
+                    value={takenTime}
+                    onChange={(e) => {
+                      setTakenTime(e.target.value);
+                      setExactTakenAt(null);
+                    }}
+                    className="border-input bg-background text-foreground rounded-md border px-2 py-1 text-xs tabular-nums"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTakenDate("");
+                    setTakenTime("");
+                    setExactTakenAt(null);
+                  }}
+                  className="text-muted-foreground hover:text-foreground text-xs"
+                >
+                  {t("clearDate")}
+                </button>
+              </div>
             </div>
           ) : (
             <Button
@@ -1571,14 +1635,12 @@ function MomentForm({ onDone, onCreated }: { onDone: () => void; onCreated: () =
 
 function MomentEditForm({
   moment,
-  suggestion,
-  partnerName,
+  timeZone,
   onDone,
   onSaved,
 }: {
   moment: EditableMoment;
-  suggestion: LocationSuggestionItem | null;
-  partnerName: string;
+  timeZone: string;
   onDone: () => void;
   onSaved: () => void;
 }) {
@@ -1587,13 +1649,33 @@ function MomentEditForm({
   const tm = useTranslations("memories");
   const { me } = useLocationSharing();
 
-  const initialTakenDate = moment.takenAt ? ymdToValue(moment.takenAt) : "";
+  const initialPrecision = moment.takenAtPrecision ?? "exact";
+  const initialTakenDate = moment.takenAt
+    ? momentDateInputValue(moment.takenAt, initialPrecision, timeZone)
+    : "";
+  const initialTakenTime = moment.takenAt
+    ? momentTimeInputValue(moment.takenAt, initialPrecision, timeZone)
+    : "";
+
   const [caption, setCaption] = useState(moment.caption ?? "");
   const [takenDate, setTakenDate] = useState(initialTakenDate);
+  const [takenTime, setTakenTime] = useState(initialTakenTime);
   const [placeName, setPlaceName] = useState(moment.placeName ?? "");
   const [point, setPoint] = useState<LatLngPoint | null>(
     moment.lat !== null && moment.lng !== null ? { lat: moment.lat, lng: moment.lng } : null,
   );
+
+  const needsSuggestion =
+    moment.takenAt === null ||
+    moment.lat === null ||
+    moment.lng === null ||
+    moment.metaStatus === "suspect";
+
+  const oneSuggestionQuery = useQuery({
+    ...trpc.moment.suggestionsForOne.queryOptions({ momentId: moment.id }),
+    enabled: needsSuggestion,
+  });
+  const suggestion = oneSuggestionQuery.data?.suggestion ?? null;
 
   const updateMutation = useMutation(
     trpc.moment.update.mutationOptions({
@@ -1610,18 +1692,21 @@ function MomentEditForm({
       className="flex flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault();
-        const resolvedTakenAt =
-          takenDate === initialTakenDate
-            ? moment.takenAt
-              ? new Date(moment.takenAt).toISOString()
-              : null
-            : takenDate
-              ? `${takenDate}T12:00:00.000Z`
-              : null;
+        const unchanged = takenDate === initialTakenDate && takenTime === initialTakenTime;
+        const resolved = unchanged
+          ? {
+              takenAt: moment.takenAt ? new Date(moment.takenAt).toISOString() : null,
+              takenAtPrecision: initialPrecision,
+            }
+          : takenDate
+            ? composeMomentTakenAt(takenDate, takenTime, timeZone)
+            : { takenAt: null, takenAtPrecision: "exact" as const };
+
         updateMutation.mutate({
           id: moment.id,
           caption: caption.trim() || null,
-          takenAt: resolvedTakenAt,
+          takenAt: resolved.takenAt,
+          takenAtPrecision: resolved.takenAtPrecision,
           lat: point?.lat ?? null,
           lng: point?.lng ?? null,
           placeName: placeName.trim() || null,
@@ -1635,21 +1720,35 @@ function MomentEditForm({
       />
 
       {takenDate ? (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <DateField
             label={t("takenDateLabel")}
             value={takenDate}
             onChange={setTakenDate}
             alwaysShowYear
           />
-          <button
-            type="button"
-            onClick={() => setTakenDate("")}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5 self-end text-xs"
-          >
-            <X className="size-3" />
-            {t("clearDate")}
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-muted-foreground flex items-center gap-2 text-xs">
+              <span>{t("takenTimeOptionalLabel")}</span>
+              <input
+                type="time"
+                value={takenTime}
+                onChange={(e) => setTakenTime(e.target.value)}
+                className="border-input bg-background text-foreground rounded-md border px-2 py-1 text-xs tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setTakenDate("");
+                setTakenTime("");
+              }}
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5 text-xs"
+            >
+              <X className="size-3" />
+              {t("clearDate")}
+            </button>
+          </div>
         </div>
       ) : (
         <Button
@@ -1663,39 +1762,40 @@ function MomentEditForm({
         </Button>
       )}
 
-      {suggestion && !point && (
-        <div className="bg-muted/60 border-border flex flex-col items-start gap-2 rounded-lg border p-3 text-xs">
-          <p className="text-foreground font-medium">
-            {t("syncEditChipTitle", {
-              source: suggestion.isFromPartner
-                ? t("syncFromPartner", { name: partnerName })
-                : t("syncFromMe"),
-              diff:
-                suggestion.diffMinutes <= 0
-                  ? t("syncDiffSameMinute")
-                  : t("syncDiffMinutes", { minutes: suggestion.diffMinutes }),
-            })}
-          </p>
-          <p className="text-muted-foreground">
-            {suggestion.placeName?.trim() ||
-              `${suggestion.lat.toFixed(4)}, ${suggestion.lng.toFixed(4)}`}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => {
-              setPoint({ lat: suggestion.lat, lng: suggestion.lng });
-              if (suggestion.placeName?.trim() && !placeName.trim()) {
-                setPlaceName(suggestion.placeName.trim());
-              }
-            }}
-          >
-            <MapPin className="size-3.5" />
-            {t("syncEditApply")}
-          </Button>
-        </div>
-      )}
+      {suggestion &&
+        suggestion.suggestedLat !== null &&
+        suggestion.suggestedLng !== null &&
+        !point && (
+          <div className="bg-muted/60 border-border flex flex-col items-start gap-2 rounded-lg border p-3 text-xs">
+            <p className="text-foreground font-medium">
+              {t("syncEditChipTitle", {
+                source: suggestion.isFromPartner ? t("syncFromPartnerShort") : t("syncFromMe"),
+                diff:
+                  (suggestion.diffMinutes ?? 0) <= 0
+                    ? t("syncDiffSameMinute")
+                    : t("syncDiffMinutes", { minutes: suggestion.diffMinutes ?? 0 }),
+              })}
+            </p>
+            <p className="text-muted-foreground">
+              {suggestion.suggestedPlaceName?.trim() ||
+                `${suggestion.suggestedLat.toFixed(4)}, ${suggestion.suggestedLng.toFixed(4)}`}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setPoint({ lat: suggestion.suggestedLat!, lng: suggestion.suggestedLng! });
+                if (suggestion.suggestedPlaceName?.trim() && !placeName.trim()) {
+                  setPlaceName(suggestion.suggestedPlaceName.trim());
+                }
+              }}
+            >
+              <MapPin className="size-3.5" />
+              {t("syncEditApply")}
+            </Button>
+          </div>
+        )}
 
       <Input
         value={placeName}

@@ -20,7 +20,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
-import { dateOnly } from "@/lib/datetime";
+import { momentYmd, type MomentDatePrecision } from "@/lib/datetime";
 import { SPRING_GENTLE, useReducedMotionSafe } from "@/lib/motion";
 
 export type LightboxItem = {
@@ -31,6 +31,7 @@ export type LightboxItem = {
   caption?: string | null;
   uploaderLabel?: string;
   takenAt?: Date | string | null;
+  takenAtPrecision?: MomentDatePrecision;
   createdAt?: Date | string;
   placeName?: string | null;
   lat?: number | null;
@@ -50,6 +51,7 @@ export function MediaLightbox({
   onEdit,
   onDelete,
   onShowOnMap,
+  timeZone = "Asia/Seoul",
 }: {
   items: LightboxItem[];
   index: number | null;
@@ -58,6 +60,7 @@ export function MediaLightbox({
   onEdit?: (item: LightboxItem) => void;
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
+  timeZone?: string;
 }) {
   const t = useTranslations("lightbox");
   const open = index !== null && index >= 0 && index < items.length;
@@ -99,6 +102,7 @@ export function MediaLightbox({
             onEdit={onEdit}
             onDelete={onDelete}
             onShowOnMap={onShowOnMap}
+            timeZone={timeZone}
           />
         )}
         {!current && (
@@ -118,6 +122,7 @@ function LightboxContent({
   onEdit,
   onDelete,
   onShowOnMap,
+  timeZone,
 }: {
   items: LightboxItem[];
   index: number;
@@ -127,6 +132,7 @@ function LightboxContent({
   onEdit?: (item: LightboxItem) => void;
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
+  timeZone: string;
 }) {
   const t = useTranslations("lightbox");
   const fmt = useFormat();
@@ -188,7 +194,9 @@ function LightboxContent({
   }, []);
 
   const dateLabel = current.takenAt
-    ? fmt.ymd(dateOnly(current.takenAt), { year: true, weekday: true })
+    ? current.takenAtPrecision === "dateOnly"
+      ? fmt.ymd(momentYmd(current.takenAt, "dateOnly", timeZone), { year: true, weekday: true })
+      : `${fmt.ymd(momentYmd(current.takenAt, "exact", timeZone), { year: true, weekday: true })} ${fmt.time(new Date(current.takenAt), timeZone)}`
     : null;
   const locationLabel =
     current.placeName?.trim() ||

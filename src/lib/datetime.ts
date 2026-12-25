@@ -125,3 +125,62 @@ export function toZonedLocal(date: Date, timeZone: string): string {
 export function toLocalInputValue(d: Date): string {
   return format(d, "yyyy-MM-dd'T'HH:mm");
 }
+
+export type MomentDatePrecision = "exact" | "dateOnly";
+
+/**
+ * 추억의 촬영일(takenAt)을 정밀도(exact/dateOnly)에 맞게 달력 날짜(YMD)로 변환한다.
+ * - exact: 사용자 타임존(partsIn) 기준으로 읽어 KST 00:00~08:59 사진이 전날로 밀리는 버그를 막는다.
+ * - dateOnly: 시각 없는 UTC 자정 저장값이므로 dateOnly(UTC Y/M/D)를 그대로 읽는다.
+ */
+export function momentYmd(
+  stored: Date | string,
+  precision: MomentDatePrecision = "exact",
+  timeZone = "Asia/Seoul",
+): YMD {
+  if (precision === "dateOnly") return dateOnly(stored);
+  const { y, m, d } = partsIn(new Date(stored), timeZone);
+  return { y, m, d };
+}
+
+export function momentDateInputValue(
+  stored: Date | string,
+  precision: MomentDatePrecision = "exact",
+  timeZone = "Asia/Seoul",
+): string {
+  const { y, m, d } = momentYmd(stored, precision, timeZone);
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+export function momentTimeInputValue(
+  stored: Date | string,
+  precision: MomentDatePrecision = "exact",
+  timeZone = "Asia/Seoul",
+): string {
+  if (precision === "dateOnly") return "";
+  const { hour, minute } = partsIn(new Date(stored), timeZone);
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+/**
+ * 날짜("YYYY-MM-DD")와 선택 시각("HH:mm")을 저장용 ISO 문자열 + 정밀도로 조합한다.
+ * - 시각이 비어 있으면 dateOnly(UTC 자정)로 저장해 21:00 KST 오매칭을 막는다.
+ * - 시각이 있으면 사용자 타임존 벽시계 시각을 정확한 UTC 순간으로 변환한다.
+ */
+export function composeMomentTakenAt(
+  dateStr: string,
+  timeStr: string,
+  timeZone = "Asia/Seoul",
+): { takenAt: string; takenAtPrecision: MomentDatePrecision } {
+  const trimmedTime = timeStr.trim();
+  if (!trimmedTime) {
+    return {
+      takenAt: `${dateStr}T00:00:00.000Z`,
+      takenAtPrecision: "dateOnly",
+    };
+  }
+  return {
+    takenAt: fromZonedLocal(`${dateStr}T${trimmedTime}`, timeZone).toISOString(),
+    takenAtPrecision: "exact",
+  };
+}

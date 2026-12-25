@@ -6,10 +6,19 @@ import { Calendar, Film, MapPin, Pencil, Play, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useFormat } from "@/i18n/use-format";
-import { dateOnly } from "@/lib/datetime";
+import { momentYmd } from "@/lib/datetime";
 import { useReducedMotionSafe } from "@/lib/motion";
 import type { AppRouter } from "@/server/trpc/routers/_app";
+import { useMyTimeZone } from "../space-context";
 import { clampedHeightRatio, type EditorialBlock, type StoryChapter } from "./editorial-layout";
 import { LoadMore } from "./section";
 import { useViewportWindow } from "./use-viewport-window";
@@ -116,9 +125,13 @@ const FeatureCard = memo(function FeatureCard({
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
+  const timeZone = useMyTimeZone();
   const caption = moment.caption?.trim() || null;
   const place = moment.placeName?.trim() || null;
   const dateSource = moment.takenAt ?? moment.createdAt;
+  const ymd = moment.takenAt
+    ? momentYmd(moment.takenAt, moment.takenAtPrecision ?? "exact", timeZone)
+    : momentYmd(dateSource, "exact", timeZone);
   const showFooter = Boolean(caption || place);
 
   return (
@@ -149,7 +162,7 @@ const FeatureCard = memo(function FeatureCard({
               caption && "mt-1",
             )}
           >
-            <span>{fmt.ymd(dateOnly(dateSource), { year: true })}</span>
+            <span>{fmt.ymd(ymd, { year: true })}</span>
             {place && (
               <span className="inline-flex min-w-0 items-center gap-0.5">
                 <MapPin className="text-dusk-ink size-3 shrink-0" />
@@ -445,6 +458,8 @@ const MissingMetaTile = memo(function MissingMetaTile({
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
+  const timeZone = useMyTimeZone();
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const ratio = clampedHeightRatio(moment);
   const missingDate = moment.takenAt === null;
   const missingLocation = moment.lat === null || moment.lng === null;
@@ -491,7 +506,7 @@ const MissingMetaTile = memo(function MissingMetaTile({
               size="icon-xs"
               className="bg-background/85"
               aria-label={t("delete")}
-              onClick={() => onDelete(moment.id)}
+              onClick={() => setConfirmOpen(true)}
             >
               <Trash2 className="size-3.5" />
             </Button>
@@ -502,7 +517,9 @@ const MissingMetaTile = memo(function MissingMetaTile({
       <div className="bg-background/95 flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
         <span className="text-muted-foreground truncate">
           {moment.takenAt
-            ? fmt.ymd(dateOnly(moment.takenAt), { year: true })
+            ? fmt.ymd(momentYmd(moment.takenAt, moment.takenAtPrecision ?? "exact", timeZone), {
+                year: true,
+              })
             : t("missingDateBadge")}
           {" · "}
           {moment.lat !== null ? (moment.placeName ?? t("hasLocation")) : t("missingLocationBadge")}
@@ -511,6 +528,34 @@ const MissingMetaTile = memo(function MissingMetaTile({
           {t("editShort")}
         </Button>
       </div>
+
+      {mine && (
+        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("deleteConfirmTitle")}</DialogTitle>
+              <DialogDescription>{t("deleteConfirmDesc")}</DialogDescription>
+            </DialogHeader>
+            <div className="mt-4 flex justify-end gap-2">
+              <DialogClose asChild>
+                <Button type="button" variant="ghost">
+                  {t("cancel")}
+                </Button>
+              </DialogClose>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => {
+                  setConfirmOpen(false);
+                  onDelete(moment.id);
+                }}
+              >
+                {t("delete")}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </figure>
   );
 });
