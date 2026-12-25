@@ -12,8 +12,9 @@ import { MemoriesTabs } from "./memories-tabs";
 
 // "기억" 탭 - 인증·페어링 가드는 layout.tsx가 맡는다.
 export default async function MemoriesPage({ searchParams }: PageProps<"/home/memories">) {
-  // 상황 카드가 "지나온"(도착한 캡슐)이나 추가 시트(첫날 안내)로 바로 데려올 수 있게.
-  const { tab, add, flight } = await searchParams;
+  // 상황 카드가 "지나온"(도착한 캡슐·N년 전 오늘)이나 추가 시트(첫날 안내)로 바로 데려올 수 있게.
+  const { tab, add, flight, moment } = await searchParams;
+  const initialMomentId = typeof moment === "string" ? moment : undefined;
   const t = await getTranslations("memories");
   return (
     <>
@@ -22,7 +23,7 @@ export default async function MemoriesPage({ searchParams }: PageProps<"/home/me
       </TopBar>
       <main className="flex flex-1 flex-col">
         <MemoriesTabs
-          defaultTab={tab === "past" ? "past" : "upcoming"}
+          defaultTab={tab === "past" || initialMomentId ? "past" : "upcoming"}
           upcoming={
             <>
               <CountdownTracker openAdd={add === "countdown"} />
@@ -37,7 +38,7 @@ export default async function MemoriesPage({ searchParams }: PageProps<"/home/me
           }
           past={
             <>
-              <MomentFeed />
+              <MomentFeed initialMomentId={initialMomentId} />
               <div className="border-border/60 mt-10 border-t pt-2">
                 <MeetupTimeline />
                 <FlightHistory />

@@ -131,7 +131,7 @@ function formatVideoDuration(sec: number) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function MomentFeed() {
+export function MomentFeed({ initialMomentId }: { initialMomentId?: string } = {}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { currentUserId } = useSpace();
@@ -152,6 +152,7 @@ export function MomentFeed() {
     items: EditableMoment[];
     index: number;
   } | null>(null);
+  const [dismissedInitialMoment, setDismissedInitialMoment] = useState(false);
   const [editing, setEditing] = useState<EditableMoment | null>(null);
   const [syncWindow, setSyncWindow] = useState<LocationSyncWindowMinutes>(
     DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
@@ -486,9 +487,17 @@ export function MomentFeed() {
     [moments, sort, userTimeZone, fmt, t],
   );
 
+  const initialLightboxState = useMemo(() => {
+    if (!initialMomentId || dismissedInitialMoment) return null;
+    const idx = moments.findIndex((m) => m.id === initialMomentId);
+    return idx >= 0 ? { items: moments, index: idx } : null;
+  }, [initialMomentId, dismissedInitialMoment, moments]);
+
+  const activeLightboxState = lightboxState ?? initialLightboxState;
+
   const lightboxItems = useMemo<LightboxItem[]>(() => {
-    if (!lightboxState) return [];
-    return lightboxState.items.map((m) => ({
+    if (!activeLightboxState) return [];
+    return activeLightboxState.items.map((m) => ({
       id: m.id,
       url: m.mediaUrl,
       thumbUrl: m.thumbUrl,
@@ -504,7 +513,7 @@ export function MomentFeed() {
       canEdit: true,
       canDelete: m.uploaderId === currentUserId,
     }));
-  }, [lightboxState, currentUserId, tc, partnerName]);
+  }, [activeLightboxState, currentUserId, tc, partnerName]);
 
   const openGalleryLightbox = useCallback(
     (momentId: string) => {
@@ -1228,16 +1237,23 @@ export function MomentFeed() {
 
       <MediaLightbox
         items={lightboxItems}
-        index={lightboxState?.index ?? null}
+        index={activeLightboxState?.index ?? null}
         timeZone={userTimeZone}
         onIndexChange={(nextIndex) =>
-          setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
+          setLightboxState((prev) => ({
+            items: prev?.items ?? activeLightboxState?.items ?? moments,
+            index: nextIndex,
+          }))
         }
-        onClose={() => setLightboxState(null)}
+        onClose={() => {
+          setLightboxState(null);
+          setDismissedInitialMoment(true);
+        }}
         onEdit={(item) => {
-          const found = lightboxState?.items.find((m) => m.id === item.id) ?? null;
+          const found = activeLightboxState?.items.find((m) => m.id === item.id) ?? null;
           if (found) {
             setLightboxState(null);
+            setDismissedInitialMoment(true);
             setEditing(found);
           }
         }}
@@ -1248,6 +1264,7 @@ export function MomentFeed() {
         onShowOnMap={(item) => {
           if (item.lat == null || item.lng == null) return;
           setLightboxState(null);
+          setDismissedInitialMoment(true);
           setFocusMomentId(item.id);
           setView("map");
         }}

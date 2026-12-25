@@ -1118,5 +1118,62 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
       });
       expect(hit?.moment.mediaUrl).toMatch(/^https:\/\/.*\.r2\.cloudflarestorage\.com\//);
     });
+
+    it("onThisDay는 이전 연도의 같은 월·일 추억만 모아 최신 커버 1장만 서명해 반환한다", async () => {
+      const caller = await callerFor(userAId);
+      expect(await caller.moment.onThisDay()).toBeNull();
+
+      const now = new Date();
+      const kstParts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Seoul",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      })
+        .format(now)
+        .split("-")
+        .map(Number);
+      const [y, m, d] = [kstParts[0]!, kstParts[1]!, kstParts[2]!];
+      const oneYearAgo = new Date(Date.UTC(y - 1, m - 1, d, 3, 0, 0));
+      const twoYearsAgo = new Date(Date.UTC(y - 2, m - 1, d, 3, 0, 0));
+
+      const [m1, m2] = await Promise.all([
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/otd-2y.jpg`,
+            takenAt: twoYearsAgo,
+          },
+        }),
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/otd-1y.jpg`,
+            thumbUrl: `moments/${spaceId}/t/otd-1y.webp`,
+            takenAt: oneYearAgo,
+          },
+        }),
+        // 올해 같은 날은 제외되어야 한다.
+        prisma.moment.create({
+          data: {
+            spaceId,
+            uploaderId: userAId,
+            mediaUrl: `moments/${spaceId}/otd-today.jpg`,
+            takenAt: now,
+          },
+        }),
+      ]);
+      expect(m1.id).toBeTruthy();
+
+      const res = await caller.moment.onThisDay();
+      expect(res).toMatchObject({
+        count: 2,
+        yearsAgo: 1,
+        latestMomentId: m2.id,
+      });
+      expect(res?.thumbUrl).toMatch(/^https:\/\/.*\.r2\.cloudflarestorage\.com\//);
+    });
   });
 });

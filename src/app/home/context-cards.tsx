@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
   CalendarHeart,
+  Camera,
   ChevronRight,
   Gift,
   Inbox,
@@ -98,6 +99,7 @@ export function ContextCards() {
   const question = useTodayQuestion();
   const mailbox = useQuestionMailbox();
   const flights = useFlights();
+  const onThisDay = useQuery(trpc.moment.onThisDay.queryOptions());
   const [questionOpen, setQuestionOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
 
@@ -143,6 +145,7 @@ export function ContextCards() {
           : null,
       mailboxQuestions: mailbox.data?.inbox.length ?? 0,
       nextCountdown,
+      onThisDay: onThisDay.data ?? null,
       // 두 목록을 다 불러온 뒤에만 판단한다(불러오는 중에 "비어 있음"으로 오판하지 않게).
       setup:
         anniversaries.data && countdowns.data
@@ -161,6 +164,7 @@ export function ContextCards() {
     question.data,
     mailbox.data,
     flights.data,
+    onThisDay.data,
     currentUserId,
     now,
     myTz,
@@ -228,6 +232,30 @@ export function ContextCards() {
             icon={<SpotArt scene="soon" />}
             title={t("countdownTitle", { title: card.title, dday: fmt.ddayBig(card.days) })}
             sub={t("countdownSub")}
+          />
+        );
+      case "on-this-day":
+        return (
+          <Card
+            key="on-this-day"
+            href={`/home/memories?tab=past&moment=${card.momentId}`}
+            icon={
+              card.thumbUrl ? (
+                <span className="bg-background relative size-10 overflow-hidden rounded-[10px] ring-1 ring-black/8 ring-inset dark:ring-white/12">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={card.thumbUrl}
+                    alt=""
+                    decoding="async"
+                    className="size-full object-cover"
+                  />
+                </span>
+              ) : (
+                <Camera className="size-6" />
+              )
+            }
+            title={t("onThisDayTitle", { years: card.yearsAgo })}
+            sub={t("onThisDaySub", { count: card.count })}
           />
         );
       case "setup-meetup":

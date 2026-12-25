@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { Prisma, type Moment as MomentRow } from "@/generated/prisma/client";
 import { getAirport } from "@/lib/airports";
+import { momentYmd, todayIn } from "@/lib/datetime";
 import { VISUAL_HASH_REGEX } from "@/lib/media-fingerprint";
 import { prisma } from "@/lib/prisma";
 import { type Db, FREE_TIER_LIMITS, getSpaceEntitlement, isPremiumOpen } from "@/lib/plan";
@@ -1579,5 +1580,67 @@ export const momentRouter = router({
       await tx.moment.delete({ where: { id: moment.id } });
     });
     return { ok: true };
+  }),
+
+  // 홈("우리") 탭 상황 카드용: 올해 이전 같은 달·날짜에 남긴 추억 요약(커버 1장만 서명).
+  onThisDay: spaceProcedure.query(async ({ ctx }) => {
+    const user = await prisma.user.findUnique({
+      where: { id: ctx.session.user.id },
+      select: { timezone: true },
+    });
+    const myTz = user?.timezone?.trim() || "Asia/Seoul";
+    const now = new Date();
+    const today = todayIn(myTz, now);
+
+    const rows = await prisma.moment.findMany({
+      where: { spaceId: ctx.space.id },
+      select: {
+        id: true,
+        mediaUrl: true,
+        thumbUrl: true,
+        takenAt: true,
+        takenAtPrecision: true,
+        createdAt: true,
+      },
+      orderBy: [{ takenAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+    });
+
+    const matches: Array<{
+      id: string;
+      key: string;
+      year: number;
+      ts: number;
+    }> = [];
+
+    for (const r of rows) {
+      const refDate = r.takenAt ?? r.createdAt;
+      const precision = r.takenAt ? r.takenAtPrecision : "exact";
+      const ymd = momentYmd(refDate, precision, myTz);
+      if (ymd.y < today.y && ymd.m === today.m && ymd.d === today.d) {
+        matches.push({
+          id: r.id,
+          key: r.thumbUrl ?? r.mediaUrl,
+          year: ymd.y,
+          ts: refDate.getTime(),
+        });
+      }
+    }
+
+    if (matches.length === 0) return null;
+
+    matches.sort((a, b) => {
+      if (b.year !== a.year) return b.year - a.year;
+      return b.ts - a.ts;
+    });
+
+    const latest = matches[0]!;
+    const thumbUrl = await createDownloadUrl(latest.key);
+
+    return {
+      count: matches.length,
+      yearsAgo: today.y - latest.year,
+      latestMomentId: latest.id,
+      thumbUrl,
+    };
   }),
 });

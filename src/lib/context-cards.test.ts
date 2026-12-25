@@ -95,4 +95,23 @@ describe("selectContextCards", () => {
       }).map((c) => c.kind),
     ).toEqual(["capsule", "flight-departing"]);
   });
+
+  it("N년 전 오늘: 임박한 카운트다운(<=7일)보다는 뒤, 먼 카운트다운(>7일)보다는 앞선다", () => {
+    const otd = { yearsAgo: 1, count: 3, latestMomentId: "m1", thumbUrl: null };
+    expect(
+      selectContextCards({
+        ...none,
+        nextCountdown: { title: "다음 만남", days: 3 },
+        onThisDay: otd,
+      }).map((c) => c.kind),
+    ).toEqual(["countdown", "on-this-day"]);
+
+    expect(
+      selectContextCards({
+        ...none,
+        nextCountdown: { title: "다음 만남", days: 20 },
+        onThisDay: otd,
+      }).map((c) => c.kind),
+    ).toEqual(["on-this-day", "countdown"]);
+  });
 });

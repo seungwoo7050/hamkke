@@ -16,6 +16,13 @@ export type ContextCard =
   | { kind: "question"; partnerAnswered: boolean }
   | { kind: "question-mailbox"; count: number }
   | { kind: "countdown"; title: string; days: number }
+  | {
+      kind: "on-this-day";
+      yearsAgo: number;
+      count: number;
+      momentId: string;
+      thumbUrl: string | null;
+    }
   | { kind: "setup-anniversary" }
   | { kind: "setup-meetup" };
 
@@ -32,6 +39,13 @@ export type ContextInputs = {
   flight?: { kind: FlightCardKind; flightId: string } | null;
   /** 가장 가까운 앞으로의 카운트다운 */
   nextCountdown: { title: string; days: number } | null;
+  /** N년 전 오늘 남긴 추억 */
+  onThisDay?: {
+    yearsAgo: number;
+    count: number;
+    latestMomentId: string;
+    thumbUrl: string | null;
+  } | null;
   /**
    * 첫날 안내 - 기념일/다음 만남이 하나도 없을 때(가입 직후). 아무것도 없는
    * 빈 홈 대신 처음 할 일을 가장 낮은 우선순위로 제안한다(PRD §6 온보딩 5단계).
@@ -50,7 +64,22 @@ export function selectContextCards(input: ContextInputs): ContextCard[] {
   if ((input.mailboxQuestions ?? 0) > 0) {
     cards.push({ kind: "question-mailbox", count: input.mailboxQuestions! });
   }
-  if (input.nextCountdown) cards.push({ kind: "countdown", ...input.nextCountdown });
+  const hasImminentCountdown = Boolean(input.nextCountdown && input.nextCountdown.days <= 7);
+  if (hasImminentCountdown && input.nextCountdown) {
+    cards.push({ kind: "countdown", ...input.nextCountdown });
+  }
+  if (input.onThisDay && input.onThisDay.count > 0) {
+    cards.push({
+      kind: "on-this-day",
+      yearsAgo: input.onThisDay.yearsAgo,
+      count: input.onThisDay.count,
+      momentId: input.onThisDay.latestMomentId,
+      thumbUrl: input.onThisDay.thumbUrl,
+    });
+  }
+  if (!hasImminentCountdown && input.nextCountdown) {
+    cards.push({ kind: "countdown", ...input.nextCountdown });
+  }
   if (input.setup?.needsMeetupDate) cards.push({ kind: "setup-meetup" });
   if (input.setup?.needsAnniversary) cards.push({ kind: "setup-anniversary" });
   return cards.slice(0, MAX_CONTEXT_CARDS);

@@ -162,7 +162,9 @@
     "arrivedActual": "{time} 착륙했어요",
     "letterOpened": "보낸 편지가 열렸어요",
     "departingMine": "{day, select, today {오늘} other {내일}} {time}에 출발해요",
-    "departingPartner": "{nameSubj} {day, select, today {오늘} other {내일}} {time}에 출발해요"
+    "departingPartner": "{nameSubj} {day, select, today {오늘} other {내일}} {time}에 출발해요",
+    "onThisDayTitle": "{years}년 전 오늘",
+    "onThisDaySub": "사진 {count}장 다시 보기"
   },
   "question": {
     "today": "오늘의 질문",

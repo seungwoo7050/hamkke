@@ -162,7 +162,9 @@
     "arrivedActual": "Landed at {time}",
     "letterOpened": "Your letter is open",
     "departingMine": "You take off {day, select, today {today} other {tomorrow}} at {time}",
-    "departingPartner": "{name} takes off {day, select, today {today} other {tomorrow}} at {time}"
+    "departingPartner": "{name} takes off {day, select, today {today} other {tomorrow}} at {time}",
+    "onThisDayTitle": "{years, plural, one {# year ago today} other {# years ago today}}",
+    "onThisDaySub": "Revisit {count, plural, one {# memory} other {# memories}}"
   },
   "question": {
     "today": "Today's question",
