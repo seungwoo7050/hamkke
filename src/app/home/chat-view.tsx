@@ -1600,27 +1600,74 @@ export function ChatView() {
                 </div>
               );
             })}
-            {partnerTyping && (
-              <p className="text-muted-foreground mt-2 text-xs">{t("typing", names)}</p>
-            )}
+            <AnimatePresence initial={false}>
+              {partnerTyping && (
+                <motion.div
+                  key="typing-indicator"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
+                  transition={SPRING_SNAPPY}
+                  className="mt-2 flex items-center gap-2 self-start"
+                >
+                  <div className="bg-muted flex items-center gap-1 rounded-2xl rounded-bl-sm px-3 py-2">
+                    {[0, 1, 2].map((dot) =>
+                      reduced ? (
+                        <span
+                          key={dot}
+                          aria-hidden
+                          className="bg-muted-foreground/60 size-1.5 rounded-full"
+                        />
+                      ) : (
+                        <motion.span
+                          key={dot}
+                          aria-hidden
+                          animate={{ y: [0, -3, 0], opacity: [0.45, 1, 0.45] }}
+                          transition={{
+                            duration: 0.9,
+                            repeat: Infinity,
+                            delay: dot * 0.16,
+                            ease: "easeInOut",
+                          }}
+                          className="bg-muted-foreground/70 size-1.5 rounded-full"
+                        />
+                      ),
+                    )}
+                  </div>
+                  <span className="text-muted-foreground text-xs">{t("typing", names)}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         )}
       </div>
 
-      {hasNewBelow && (
-        <div className="pointer-events-none absolute right-0 bottom-20 left-0 flex justify-center">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            className="shadow-elevated pointer-events-auto rounded-full"
-            onClick={() => scrollToBottom(true)}
+      <AnimatePresence>
+        {hasNewBelow && (
+          <motion.div
+            key="new-messages-pill"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.95 }}
+            transition={SPRING_SNAPPY}
+            className="pointer-events-none absolute right-0 bottom-20 left-0 z-20 flex justify-center"
           >
-            <ArrowDown className="size-4" />
-            {t("newMessages")}
-          </Button>
-        </div>
-      )}
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="bg-background/90 border-border/80 pointer-events-auto touch-manipulation rounded-full border shadow-[0_10px_28px_rgba(24,24,27,0.2),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl transition-transform active:scale-[0.97]"
+              onClick={() => {
+                triggerLightHaptic();
+                scrollToBottom(true);
+              }}
+            >
+              <ArrowDown className="size-4" />
+              {t("newMessages")}
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <input
         ref={fileInputRef}
@@ -1736,132 +1783,150 @@ export function ChatView() {
         )}
       </AnimatePresence>
 
-      {isRecording ? (
-        <div className="border-border flex items-center gap-2 border-t px-3 py-2.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t("cancelRecording")}
-            className="text-destructive"
-            onClick={cancelRecording}
+      <AnimatePresence mode="wait" initial={false}>
+        {isRecording ? (
+          <motion.div
+            key="composer-recording"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={reduced ? { duration: 0.08 } : SPRING_SNAPPY}
+            className="border-border flex items-center gap-2 border-t px-3 py-2.5"
           >
-            <Trash2 className="size-5" />
-          </Button>
-          <div className="bg-muted flex h-11 flex-1 items-center gap-2 rounded-xl px-3.5 text-sm">
-            <span aria-hidden className="bg-destructive size-2.5 animate-pulse rounded-full" />
-            <span className="text-foreground font-medium tabular-nums">
-              {formatDuration(recordingSec)}
-            </span>
-            <span className="text-muted-foreground text-xs">{t("recording")}</span>
-          </div>
-          <Button
-            type="button"
-            size="icon"
-            aria-label={t("stopRecording")}
-            disabled={uploadingVoice}
-            onClick={stopRecording}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("cancelRecording")}
+              className="text-destructive"
+              onClick={cancelRecording}
+            >
+              <Trash2 className="size-5" />
+            </Button>
+            <div className="bg-muted flex h-11 flex-1 items-center gap-2 rounded-xl px-3.5 text-sm">
+              <span aria-hidden className="bg-destructive size-2.5 animate-pulse rounded-full" />
+              <span className="text-foreground font-medium tabular-nums">
+                {formatDuration(recordingSec)}
+              </span>
+              <span className="text-muted-foreground text-xs">{t("recording")}</span>
+            </div>
+            <Button
+              type="button"
+              size="icon"
+              aria-label={t("stopRecording")}
+              disabled={uploadingVoice}
+              className="touch-manipulation transition-transform active:scale-[0.94]"
+              onClick={stopRecording}
+            >
+              <ArrowUp className="size-5" />
+            </Button>
+          </motion.div>
+        ) : (
+          <motion.form
+            key="composer-text"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={reduced ? { duration: 0.08 } : SPRING_SNAPPY}
+            className="border-border flex items-end gap-1.5 border-t px-3 py-2.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitDraft();
+            }}
           >
-            <ArrowUp className="size-5" />
-          </Button>
-        </div>
-      ) : (
-        <form
-          className="border-border flex items-end gap-1.5 border-t px-3 py-2.5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitDraft();
-          }}
-        >
-          <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t("moreActions")}
-                className="text-muted-foreground shrink-0"
-                disabled={uploadingImage || uploadingVoice}
-              >
-                <Plus
-                  className={cn(
-                    "duration-fast ease-standard size-5 transition-transform",
-                    actionsOpen && "rotate-45",
-                  )}
-                />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent side="top" align="start" sideOffset={8} className="w-56">
-              <div className="flex flex-col gap-0.5">
-                <button
+            <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
+              <PopoverTrigger asChild>
+                <Button
                   type="button"
-                  disabled={uploadingImage}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("moreActions")}
+                  className="text-muted-foreground shrink-0"
+                  disabled={uploadingImage || uploadingVoice}
                 >
-                  <ImagePlus className="text-dusk-ink size-5 shrink-0" />
-                  <span>{t("sendPhoto")}</span>
-                  <span className="text-muted-foreground ml-auto text-xs font-normal">
-                    {t("sendPhotoMaxHint", { max: MAX_BATCH_UPLOAD_COUNT })}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={uploadingVoice}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    void startRecording();
-                  }}
-                  className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
-                >
-                  <Mic className="text-dusk-ink size-5 shrink-0" />
-                  {t("recordVoice")}
-                </button>
-                <button
-                  type="button"
-                  disabled={sendTouchMutation.isPending}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    sendTouchMutation.mutate();
-                  }}
-                  className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
-                >
-                  <Heart className="text-primary size-5 shrink-0" />
-                  {t("sendTouch")}
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
+                  <Plus
+                    className={cn(
+                      "duration-fast ease-standard size-5 transition-transform",
+                      actionsOpen && "rotate-45",
+                    )}
+                  />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="start" sideOffset={8} className="w-56">
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    disabled={uploadingImage}
+                    onClick={() => {
+                      setActionsOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    <ImagePlus className="text-dusk-ink size-5 shrink-0" />
+                    <span>{t("sendPhoto")}</span>
+                    <span className="text-muted-foreground ml-auto text-xs font-normal">
+                      {t("sendPhotoMaxHint", { max: MAX_BATCH_UPLOAD_COUNT })}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingVoice}
+                    onClick={() => {
+                      setActionsOpen(false);
+                      void startRecording();
+                    }}
+                    className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    <Mic className="text-dusk-ink size-5 shrink-0" />
+                    {t("recordVoice")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendTouchMutation.isPending}
+                    onClick={() => {
+                      setActionsOpen(false);
+                      sendTouchMutation.mutate();
+                    }}
+                    className="hover:bg-muted text-foreground duration-fast ease-standard flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    <Heart className="text-primary size-5 shrink-0" />
+                    {t("sendTouch")}
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
 
-          <div className="border-input dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 duration-base ease-standard flex min-h-11 flex-1 items-center rounded-xl border bg-transparent px-3.5 py-2 transition-colors focus-within:ring-3">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => handleDraftChange(e.target.value)}
-              onKeyDown={handleTextareaKeyDown}
-              placeholder={t("placeholder")}
+            <div className="border-input dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 duration-base ease-standard flex min-h-11 flex-1 items-center rounded-xl border bg-transparent px-3.5 py-2 transition-colors focus-within:ring-3">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => handleDraftChange(e.target.value)}
+                onKeyDown={handleTextareaKeyDown}
+                placeholder={t("placeholder")}
+                className={cn(
+                  "chat-scrollbar placeholder:text-muted-foreground max-h-32 w-full resize-none border-0 bg-transparent p-0 text-base leading-snug outline-none focus-visible:ring-0",
+                  textareaScrollable ? "overflow-y-auto pr-1.5" : "overflow-y-hidden",
+                )}
+              />
+            </div>
+
+            <Button
+              type="submit"
+              size="icon"
+              aria-label={t("send")}
               className={cn(
-                "chat-scrollbar placeholder:text-muted-foreground max-h-32 w-full resize-none border-0 bg-transparent p-0 text-base leading-snug outline-none focus-visible:ring-0",
-                textareaScrollable ? "overflow-y-auto pr-1.5" : "overflow-y-hidden",
+                "shrink-0 touch-manipulation transition-transform",
+                draft.trim() && !sendMutation.isPending && "active:scale-[0.94]",
               )}
-            />
-          </div>
-
-          <Button
-            type="submit"
-            size="icon"
-            aria-label={t("send")}
-            className="shrink-0"
-            disabled={!draft.trim() || sendMutation.isPending}
-          >
-            <ArrowUp className="size-5" />
-          </Button>
-        </form>
-      )}
+              disabled={!draft.trim() || sendMutation.isPending}
+            >
+              <ArrowUp className="size-5" />
+            </Button>
+          </motion.form>
+        )}
+      </AnimatePresence>
 
       <MediaLightbox
         items={mediaItems}
