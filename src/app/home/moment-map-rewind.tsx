@@ -753,6 +753,7 @@ function StopPolaroidCard({
   cardIndex,
   overrideMomentId,
   timeZone,
+  isFullscreen,
   isPlaying,
   speed,
   onCardIndexChange,
@@ -765,6 +766,7 @@ function StopPolaroidCard({
   cardIndex: number;
   overrideMomentId?: string | null;
   timeZone: string;
+  isFullscreen: boolean;
   isPlaying: boolean;
   speed: RewindSpeed;
   onCardIndexChange: (nextIdx: number) => void;
@@ -824,7 +826,10 @@ function StopPolaroidCard({
       exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
       transition={SPRING_SNAPPY}
       style={{ transform: `rotate(${tiltDeg}deg)` }}
-      className="relative mx-auto mb-2.5 w-54"
+      className={cn(
+        "relative mx-auto mb-2.5",
+        isFullscreen ? "w-56 sm:w-72 md:mx-0 md:w-80 lg:w-96" : "w-56 sm:w-72 md:w-80",
+      )}
     >
       {/* 덱 깊이감을 주는 뒤쪽 폴라로이드 카드(최대 2장) */}
       {!reduced && upcoming2 && (
@@ -846,7 +851,7 @@ function StopPolaroidCard({
         />
       )}
 
-      <div className="bg-background/95 border-border/80 shadow-elevated relative rounded-xl border p-2 backdrop-blur-md">
+      <div className="bg-background/95 border-border/80 relative rounded-2xl border p-1.5 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl">
         {/* 상단 반투명 마스킹 테이프 SVG */}
         <svg
           aria-hidden
@@ -888,7 +893,7 @@ function StopPolaroidCard({
         )}
 
         <div
-          className="bg-muted relative aspect-[4/3] w-full touch-pan-y overflow-hidden rounded-lg ring-1 ring-black/8 dark:ring-white/10"
+          className="bg-muted group/polaroid relative aspect-[4/3] w-full touch-pan-y overflow-hidden rounded-[10px] ring-1 ring-black/8 ring-inset dark:ring-white/12"
           onPointerDown={(e) => {
             swipeStartRef.current = { x: e.clientX, y: e.clientY };
             didSwipeRef.current = false;
@@ -967,6 +972,20 @@ function StopPolaroidCard({
             </motion.button>
           </AnimatePresence>
 
+          <button
+            type="button"
+            aria-label={t("rewindOpenLightbox")}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerLightHaptic();
+              onManualInteract();
+              onOpenMoment(stop, activeMoment.id);
+            }}
+            className="absolute top-2 right-2 z-10 grid size-7 touch-manipulation place-items-center rounded-full bg-zinc-900/55 text-zinc-50 backdrop-blur-md transition-all active:scale-[0.97] md:opacity-0 md:group-hover/polaroid:opacity-100 md:focus-visible:opacity-100"
+          >
+            <Maximize2 className="size-3.5" />
+          </button>
+
           {highlights.length > 1 && (
             <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-full bg-zinc-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-50 tabular-nums">
               {t("rewindHighlightCount", { current: safeIdx + 1, total: highlights.length })}
@@ -1017,6 +1036,7 @@ export function RewindOverlay({
   trips,
   tripIndex,
   timeZone,
+  isFullscreen = false,
   onSelectTrip,
   phase,
   stopIndex,
@@ -1048,6 +1068,7 @@ export function RewindOverlay({
   trips: TravelTrip[];
   tripIndex: number;
   timeZone: string;
+  isFullscreen?: boolean;
   onSelectTrip: (idx: number) => void;
   phase: RewindPhase;
   stopIndex: number;
@@ -1287,18 +1308,19 @@ export function RewindOverlay({
         <div
           className={cn(
             "pointer-events-none absolute inset-x-3 z-[402] flex flex-col items-center",
-            phase === "idle" && hasStaticPreview ? "bottom-[108px]" : "bottom-3",
+            phase === "idle" && hasStaticPreview ? "bottom-[108px] md:bottom-4" : "bottom-3",
           )}
         >
           <AnimatePresence>
             {showPolaroid && (
-              <div className="pointer-events-auto">
+              <div className={cn("pointer-events-auto", isFullscreen && "md:ml-2 md:self-start")}>
                 <StopPolaroidCard
                   stop={activeStop}
                   stopIdx={stopIndex}
                   cardIndex={cardIndex}
                   overrideMomentId={!isPlaying ? inspectMomentId : null}
                   timeZone={timeZone}
+                  isFullscreen={isFullscreen}
                   isPlaying={isPlaying}
                   speed={speed}
                   onCardIndexChange={onCardIndexChange}

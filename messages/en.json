@@ -466,6 +466,8 @@
     "rewindTripDefault": "Trip {index}",
     "rewindTripMeta": "{stops, plural, one {# stop} other {# stops}} · {count}",
     "mapRewindThisTrip": "Rewind this trip",
+    "mapEditMoment": "Edit place & details",
+    "mapKeyboardHint": "Space play · ← → step · Enter expand · Esc close",
     "rewindTogether": "Together",
     "rewindRecapTitle": "Our trip recap",
     "rewindRecapDistance": "Distance",

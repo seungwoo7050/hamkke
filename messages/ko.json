@@ -466,6 +466,8 @@
     "rewindTripDefault": "여정 {index}",
     "rewindTripMeta": "{stops}곳 · {count}장",
     "mapRewindThisTrip": "이 여정 리와인드",
+    "mapEditMoment": "위치·정보 수정",
+    "mapKeyboardHint": "Space 재생 · ← → 이동 · Enter 크게 보기 · Esc 닫기",
     "rewindTogether": "함께",
     "rewindRecapTitle": "우리의 여행 기록",
     "rewindRecapDistance": "이동 거리",

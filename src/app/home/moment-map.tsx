@@ -11,6 +11,7 @@ import {
   LocateFixed,
   MapPin,
   Maximize2,
+  Pencil,
   Play,
   Route,
   X,
@@ -360,13 +361,17 @@ function AtlasViewportLayer({
 export function MomentMap({
   points,
   focusMomentId,
+  modalOpen = false,
   onFocusHandled,
   onOpenMoment,
+  onEditMoment,
 }: {
   points: MapMoment[];
   focusMomentId?: string | null;
+  modalOpen?: boolean;
   onFocusHandled?: () => void;
   onOpenMoment: (momentId: string, scopedItems?: MapMoment[]) => void;
+  onEditMoment?: (moment: MapMoment) => void;
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
@@ -400,6 +405,7 @@ export function MomentMap({
     dateMs: number;
   } | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const atlasContainerRef = useRef<HTMLDivElement | null>(null);
   const previewTouchStartX = useRef<number | null>(null);
   const [lastStampCity, setLastStampCity] = useState<string | null>(null);
 
@@ -693,6 +699,108 @@ export function MomentMap({
     [syncIdleTripForMoment],
   );
 
+  useEffect(() => {
+    if (modalOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const container = atlasContainerRef.current;
+      const isFocused = Boolean(container && container.contains(document.activeElement));
+      if (!expanded && !isFocused) return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        target.closest("input, textarea, select, [contenteditable='true'], [role='listbox']") !==
+          null
+      ) {
+        return;
+      }
+
+      if (e.key === " ") {
+        if (trips.length === 0 || filteredPoints.length < 2) return;
+        e.preventDefault();
+        if (rewindPhase === "idle" || rewindPhase === "recap") {
+          handleStartRewind(
+            activeTripMatch?.tripIndex ?? safeTripIndex,
+            activeTripMatch?.stopIndex ?? 0,
+          );
+        } else {
+          handleTogglePlayRewind();
+        }
+        return;
+      }
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const delta = e.key === "ArrowLeft" ? -1 : 1;
+        if (rewindPhase === "dwelling" || rewindPhase === "traveling") {
+          if (!activeTrip || activeTrip.stops.length <= 1) return;
+          e.preventDefault();
+          const nextStop = Math.max(
+            0,
+            Math.min(activeTrip.stops.length - 1, safeStopIndex + delta),
+          );
+          if (nextStop !== safeStopIndex) handleScrubStop(nextStop);
+          return;
+        }
+        if (rewindPhase === "idle" && activeCarousel && activeCarousel.items.length > 1) {
+          e.preventDefault();
+          stepCarousel(delta);
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        if (
+          rewindPhase === "idle" &&
+          activeItem &&
+          activeCarousel &&
+          !target?.closest("button, a")
+        ) {
+          e.preventDefault();
+          onOpenMoment(
+            activeItem.id,
+            activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
+          );
+        }
+        return;
+      }
+
+      if (e.key === "Escape" && !expanded) {
+        if (rewindPhase !== "idle") {
+          e.preventDefault();
+          handleCloseRewind();
+        } else if (activeItem && activeCarousel) {
+          e.preventDefault();
+          onFocusHandled?.();
+          setPreviewDismissed(true);
+          setCarouselState(null);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    modalOpen,
+    expanded,
+    trips,
+    filteredPoints.length,
+    rewindPhase,
+    activeTripMatch,
+    safeTripIndex,
+    activeTrip,
+    safeStopIndex,
+    activeCarousel,
+    activeItem,
+    handleStartRewind,
+    handleTogglePlayRewind,
+    handleScrubStop,
+    stepCarousel,
+    onOpenMoment,
+    handleCloseRewind,
+    onFocusHandled,
+  ]);
+
   if (validPoints.length === 0) return null;
 
   const routeStartId = filteredPoints[0]?.id ?? null;
@@ -700,8 +808,10 @@ export function MomentMap({
 
   const renderAtlasCanvas = (isFullscreen: boolean) => (
     <div
+      ref={atlasContainerRef}
+      tabIndex={0}
       className={cn(
-        "relative w-full overflow-hidden",
+        "group/atlas relative w-full overflow-hidden outline-none",
         isFullscreen
           ? "h-full"
           : "shadow-soft h-[400px] max-h-[56svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
@@ -891,12 +1001,11 @@ export function MomentMap({
         )}
       </div>
 
-      {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 */}
+      {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 (데스크톱은 대형 팝오버 카드) */}
       {rewindPhase === "idle" && activeItem && activeCarousel && (
         <div
           className={cn(
-            "bg-background/92 border-border/80 shadow-elevated absolute inset-x-3 bottom-3 z-[400] rounded-2xl border p-2.5 backdrop-blur-md",
-            isFullscreen && "mx-auto max-w-md",
+            "bg-background/92 border-border/80 absolute inset-x-3 bottom-3 z-[400] rounded-2xl border p-2 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl md:right-auto md:bottom-4 md:left-4 md:w-80 md:p-1.5",
           )}
           onTouchStart={(e) => {
             previewTouchStartX.current = e.touches[0]?.clientX ?? null;
@@ -910,7 +1019,7 @@ export function MomentMap({
             else if (dx < -40) stepCarousel(1);
           }}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 md:flex-col md:items-stretch md:gap-0">
             <button
               type="button"
               onClick={() =>
@@ -919,8 +1028,8 @@ export function MomentMap({
                   activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
                 )
               }
-              aria-label={activeItem.caption ?? t("viewOriginal")}
-              className="bg-muted relative size-16 shrink-0 overflow-hidden rounded-xl ring-1 ring-black/8 dark:ring-white/10"
+              aria-label={activeItem.caption?.trim() || t("altDefault")}
+              className="bg-muted group/hero relative size-16 shrink-0 touch-manipulation overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset active:scale-[0.98] md:aspect-[4/3] md:h-auto md:w-full md:rounded-[10px] dark:ring-white/12"
             >
               {activeItem.thumbUrl || activeItem.mediaKind === "image" ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -928,7 +1037,7 @@ export function MomentMap({
                   src={activeItem.thumbUrl ?? activeItem.mediaUrl}
                   alt={activeItem.caption ?? t("altDefault")}
                   decoding="async"
-                  className="size-full object-cover"
+                  className="size-full object-cover transition-transform duration-300 md:group-hover/hero:scale-[1.03]"
                 />
               ) : (
                 <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
@@ -936,13 +1045,19 @@ export function MomentMap({
                 </span>
               )}
               {activeItem.mediaKind === "video" && (
-                <span className="absolute right-1 bottom-1 grid size-5 place-items-center rounded-full bg-zinc-900/70 text-zinc-50">
-                  <Play className="ml-0.5 size-2.5 fill-current" />
+                <span className="absolute right-1 bottom-1 grid size-5 place-items-center rounded-full bg-zinc-900/70 text-zinc-50 md:right-2 md:bottom-2 md:size-6">
+                  <Play className="ml-0.5 size-2.5 fill-current md:size-3" />
                 </span>
               )}
+              <span
+                aria-hidden
+                className="pointer-events-none absolute top-2 right-2 hidden size-7 place-items-center rounded-full bg-zinc-900/55 text-zinc-50 opacity-0 backdrop-blur-md transition-opacity md:grid md:group-hover/hero:opacity-100"
+              >
+                <Maximize2 className="size-3.5" />
+              </span>
             </button>
 
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 md:p-2 md:pt-2.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-foreground flex min-w-0 items-center gap-1 truncate text-xs font-semibold">
                   <MapPin className="text-ember size-3.5 shrink-0" />
@@ -973,7 +1088,7 @@ export function MomentMap({
               </p>
 
               {activeItem.caption && (
-                <p className="font-handwritten text-foreground mt-0.5 truncate text-base leading-tight">
+                <p className="font-handwritten text-foreground mt-0.5 truncate text-base leading-tight md:line-clamp-2 md:whitespace-normal">
                   {activeItem.caption}
                 </p>
               )}
@@ -984,7 +1099,7 @@ export function MomentMap({
                   onClick={() =>
                     handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
                   }
-                  className="bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]"
+                  className="bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97] md:px-2.5 md:py-1"
                 >
                   <Play className="text-primary size-2.5 fill-current" />
                   <span>{t("mapRewindThisTrip")}</span>
@@ -992,12 +1107,13 @@ export function MomentMap({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 md:justify-between md:border-t md:border-black/6 md:px-2 md:pt-1.5 md:pb-1 dark:md:border-white/10">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
                 aria-label={t("viewOriginal")}
+                className="md:h-7 md:w-auto md:gap-1 md:px-2"
                 onClick={() =>
                   onOpenMoment(
                     activeItem.id,
@@ -1005,26 +1121,45 @@ export function MomentMap({
                   )
                 }
               >
-                <Expand className="size-4" />
+                <Expand className="size-4 md:size-3.5" />
+                <span className="hidden text-[11px] font-medium md:inline">
+                  {t("viewOriginal")}
+                </span>
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("closePreview")}
-                onClick={() => {
-                  onFocusHandled?.();
-                  setPreviewDismissed(true);
-                  setCarouselState(null);
-                }}
-              >
-                <X className="size-3.5" />
-              </Button>
+              <div className="flex items-center gap-0.5">
+                {onEditMoment && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("mapEditMoment")}
+                    onClick={() => {
+                      if (expanded) setExpanded(false);
+                      onEditMoment(activeItem);
+                    }}
+                  >
+                    <Pencil className="size-3.5" />
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("closePreview")}
+                  onClick={() => {
+                    onFocusHandled?.();
+                    setPreviewDismissed(true);
+                    setCarouselState(null);
+                  }}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
             </div>
           </div>
 
           {activeCarousel.items.length > 1 && (
-            <div className="border-border/50 mt-2 flex items-center justify-between gap-2 border-t pt-1.5">
+            <div className="border-border/50 mt-2 flex items-center justify-between gap-2 border-t pt-1.5 md:mt-1 md:px-1.5">
               <Button
                 type="button"
                 variant="ghost"
@@ -1080,11 +1215,20 @@ export function MomentMap({
         </div>
       )}
 
+      {/* 데스크톱 호버 전용 키보드 단축키 힌트 */}
+      <div
+        aria-hidden
+        className="bg-background/85 border-border/70 text-muted-foreground pointer-events-none absolute top-3 right-12 z-[399] hidden rounded-full border px-2.5 py-1 text-[10px] font-medium opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 [@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:inline-flex [@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:opacity-100"
+      >
+        {t("mapKeyboardHint")}
+      </div>
+
       {trips.length > 0 && filteredPoints.length >= 2 && (
         <RewindOverlay
           trips={trips}
           tripIndex={safeTripIndex}
           timeZone={userTimeZone}
+          isFullscreen={isFullscreen}
           onSelectTrip={(idx) => {
             setRewindTripIndex(idx);
             setRewindStopIndex(0);
@@ -1137,6 +1281,17 @@ export function MomentMap({
           <DialogPrimitive.Overlay className="bg-background/80 fixed inset-0 z-40 backdrop-blur-sm" />
           <DialogPrimitive.Content
             aria-describedby={undefined}
+            onEscapeKeyDown={(e) => {
+              if (rewindPhase !== "idle") {
+                e.preventDefault();
+                handleCloseRewind();
+              } else if (activeItem && activeCarousel) {
+                e.preventDefault();
+                onFocusHandled?.();
+                setPreviewDismissed(true);
+                setCarouselState(null);
+              }
+            }}
             className="bg-background fixed inset-0 z-40 h-dvh w-full outline-none"
           >
             <DialogPrimitive.Title className="sr-only">{t("viewMap")}</DialogPrimitive.Title>

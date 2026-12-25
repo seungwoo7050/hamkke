@@ -1081,8 +1081,10 @@ export function MomentFeed() {
           <MomentMap
             points={mapQuery.data ?? []}
             focusMomentId={focusMomentId}
+            modalOpen={lightboxState !== null || editing !== null}
             onFocusHandled={() => setFocusMomentId(null)}
             onOpenMoment={openMapLightbox}
+            onEditMoment={handleEditMoment}
           />
         )
       ) : listQuery.isPending ? (
