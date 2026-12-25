@@ -1,13 +1,14 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import L, { latLngBounds, type LatLngBoundsExpression } from "leaflet";
+import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   ChevronLeft,
   ChevronRight,
   Expand,
   Film,
+  Heart,
   LocateFixed,
   MapPin,
   Maximize2,
@@ -35,6 +36,18 @@ import { useFormat } from "@/i18n/use-format";
 import { momentYmd } from "@/lib/datetime";
 import { buildCurvedRouteSegments } from "@/lib/map-route";
 import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
+import {
+  extractTogetherMomentIds,
+  filterMomentsInViewport,
+  groupMomentsIntoRegions,
+  resolveClusterTapDecision,
+  resolveFitAllCameraTarget,
+  resolveInitialMapTarget,
+  resolveRegionCameraTarget,
+  type MapCameraTarget,
+  type MapRegion,
+  type ViewportBbox,
+} from "@/lib/moment-map-regions";
 import {
   isClusterPinSelected,
   resolveActiveCarousel,
@@ -94,7 +107,32 @@ type ClusterProps = {
 
 const MAX_RENDERED_MARKERS = 40;
 const MAX_ICON_CACHE = 200;
+const MAX_STRIP_ITEMS = 36;
 const iconCache = new Map<string, L.DivIcon>();
+
+type CameraCommand = {
+  nonce: number;
+  target: MapCameraTarget;
+  animate: boolean;
+  padding?: [number, number];
+};
+
+function applyCameraTarget(
+  map: L.Map,
+  target: MapCameraTarget,
+  animate: boolean,
+  padding: [number, number] = [36, 36],
+) {
+  if (target.kind === "bounds") {
+    map.fitBounds(target.bounds, {
+      padding,
+      maxZoom: target.maxZoom,
+      animate,
+    });
+  } else {
+    map.setView(target.center, target.zoom, { animate });
+  }
+}
 
 function escapeAttr(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
@@ -211,33 +249,35 @@ const MemoMarker = memo(function MemoMarker({
 });
 
 function MapController({
-  bounds,
+  initialTarget,
   fallbackCenter,
   initialCamera,
-  fitNonce,
+  cameraCommand,
   focusPoint,
   isRewindActive,
   onViewportChange,
   onMapClick,
 }: {
-  bounds: LatLngBoundsExpression | null;
+  initialTarget: MapCameraTarget | null;
   fallbackCenter: [number, number];
   initialCamera: { center: [number, number]; zoom: number } | null;
-  fitNonce: number;
+  cameraCommand: CameraCommand | null;
   focusPoint: ValidMapMoment | null;
   isRewindActive: boolean;
-  onViewportChange: (bbox: [number, number, number, number], zoom: number) => void;
+  onViewportChange: (paddedBbox: ViewportBbox, exactBbox: ViewportBbox, zoom: number) => void;
   onMapClick: () => void;
 }) {
   const map = useMap();
   const initialFitDoneRef = useRef(false);
-  const lastFitNonceRef = useRef(fitNonce);
+  const lastCommandNonceRef = useRef(cameraCommand?.nonce ?? 0);
   const lastFocusIdRef = useRef<string | null>(resolveInitialFocusId(initialCamera, focusPoint));
 
   const emitViewport = useCallback(() => {
-    const b = map.getBounds().pad(0.15);
+    const raw = map.getBounds();
+    const padded = raw.pad(0.15);
     onViewportChange(
-      [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
+      [padded.getWest(), padded.getSouth(), padded.getEast(), padded.getNorth()],
+      [raw.getWest(), raw.getSouth(), raw.getEast(), raw.getNorth()],
       Math.round(map.getZoom()),
     );
   }, [map, onViewportChange]);
@@ -250,24 +290,26 @@ function MapController({
 
   useEffect(() => {
     map.invalidateSize();
+    if (!initialFitDoneRef.current) {
+      initialFitDoneRef.current = true;
+      if (initialCamera) {
+        map.setView(initialCamera.center, initialCamera.zoom, { animate: false });
+      } else if (!focusPoint) {
+        if (initialTarget) {
+          applyCameraTarget(map, initialTarget, false);
+        } else {
+          map.setView(fallbackCenter, 13, { animate: false });
+        }
+      }
+    }
     emitViewport();
-  }, [map, emitViewport]);
+  }, [map, emitViewport, initialCamera, initialTarget, fallbackCenter, focusPoint]);
 
   useEffect(() => {
-    const isExplicitRefit = initialFitDoneRef.current && lastFitNonceRef.current !== fitNonce;
-    if (initialFitDoneRef.current && !isExplicitRefit) return;
-    initialFitDoneRef.current = true;
-    lastFitNonceRef.current = fitNonce;
-    if (!isExplicitRefit && initialCamera) {
-      map.setView(initialCamera.center, initialCamera.zoom, { animate: false });
-      return;
-    }
-    if (bounds) {
-      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: fitNonce > 0 });
-    } else {
-      map.setView(fallbackCenter, 13);
-    }
-  }, [map, bounds, fallbackCenter, initialCamera, fitNonce]);
+    if (!cameraCommand || cameraCommand.nonce === lastCommandNonceRef.current) return;
+    lastCommandNonceRef.current = cameraCommand.nonce;
+    applyCameraTarget(map, cameraCommand.target, cameraCommand.animate, cameraCommand.padding);
+  }, [map, cameraCommand]);
 
   useEffect(() => {
     if (!focusPoint) {
@@ -291,11 +333,12 @@ function AtlasViewportLayer({
   routeStartId,
   routeEndId,
   showRoute,
-  bounds,
+  initialTarget,
   fallbackCenter,
   initialCamera,
-  fitNonce,
+  cameraCommand,
   focusPoint,
+  onExactViewportChange,
   onSelectCluster,
   onSelectSingle,
   onMapClick,
@@ -308,17 +351,18 @@ function AtlasViewportLayer({
   routeStartId: string | null;
   routeEndId: string | null;
   showRoute: boolean;
-  bounds: LatLngBoundsExpression | null;
+  initialTarget: MapCameraTarget | null;
   fallbackCenter: [number, number];
   initialCamera: { center: [number, number]; zoom: number } | null;
-  fitNonce: number;
+  cameraCommand: CameraCommand | null;
   focusPoint: ValidMapMoment | null;
-  onSelectCluster: (clusterId: number, lat: number, lng: number, zoom: number) => void;
+  onExactViewportChange: (bbox: ViewportBbox) => void;
+  onSelectCluster: (clusterId: number, zoom: number) => void;
   onSelectSingle: (momentId: string) => void;
   onMapClick: () => void;
 }) {
   const [viewport, setViewport] = useState<{
-    bbox: [number, number, number, number];
+    bbox: ViewportBbox;
     zoom: number;
   }>({
     bbox: [-180, -85, 180, 85],
@@ -326,10 +370,11 @@ function AtlasViewportLayer({
   });
 
   const handleViewportChange = useCallback(
-    (bbox: [number, number, number, number], zoom: number) => {
-      setViewport({ bbox, zoom });
+    (paddedBbox: ViewportBbox, exactBbox: ViewportBbox, zoom: number) => {
+      setViewport({ bbox: paddedBbox, zoom });
+      onExactViewportChange(exactBbox);
     },
-    [],
+    [onExactViewportChange],
   );
 
   const clusters = useMemo(() => {
@@ -341,10 +386,10 @@ function AtlasViewportLayer({
   return (
     <>
       <MapController
-        bounds={bounds}
+        initialTarget={initialTarget}
         fallbackCenter={fallbackCenter}
         initialCamera={initialCamera}
-        fitNonce={fitNonce}
+        cameraCommand={cameraCommand}
         focusPoint={focusPoint}
         isRewindActive={hideMarkers}
         onViewportChange={handleViewportChange}
@@ -375,7 +420,7 @@ function AtlasViewportLayer({
                 key={`cluster-${props.cluster_id}`}
                 position={[lat, lng]}
                 icon={icon}
-                onClick={() => onSelectCluster(props.cluster_id, lat, lng, viewport.zoom)}
+                onClick={() => onSelectCluster(props.cluster_id, viewport.zoom)}
               />
             );
           }
@@ -436,7 +481,10 @@ export function MomentMap({
   const [expanded, setExpanded] = useState(false);
   const [showRoute, setShowRoute] = useState(false);
   const [monthFilter, setMonthFilter] = useState<string>("all");
-  const [fitNonce, setFitNonce] = useState(0);
+  const [togetherOnly, setTogetherOnly] = useState(false);
+  const [selectedRegionId, setSelectedRegionId] = useState<string | "all" | null>(null);
+  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
+  const [exactViewportBbox, setExactViewportBbox] = useState<ViewportBbox | null>(null);
   const [savedCamera, setSavedCamera] = useState<{
     center: [number, number];
     zoom: number;
@@ -465,6 +513,7 @@ export function MomentMap({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const atlasContainerRef = useRef<HTMLDivElement | null>(null);
   const previewTouchStartX = useRef<number | null>(null);
+  const cameraNonceRef = useRef(0);
   const rewindLegProgressRef = useRef<{ key: string; progress: number }>({ key: "", progress: 0 });
   const [lastStampCity, setLastStampCity] = useState<string | null>(null);
 
@@ -489,21 +538,51 @@ export function MomentMap({
     return [...map.entries()];
   }, [validPoints, fmt, userTimeZone]);
 
-  const filteredPoints = useMemo(() => {
-    if (monthFilter === "all") return validPoints;
-    return validPoints.filter((p) => {
-      const ymd = momentYmd(
-        p.takenAt ?? p.createdAt,
-        p.takenAt ? (p.takenAtPrecision ?? "exact") : "exact",
-        userTimeZone,
-      );
-      return `${ymd.y}-${String(ymd.m).padStart(2, "0")}` === monthFilter;
-    });
-  }, [validPoints, monthFilter, userTimeZone]);
+  const filterPointsByMonth = useCallback(
+    (source: ValidMapMoment[], month: string) => {
+      if (month === "all") return source;
+      return source.filter((p) => {
+        const ymd = momentYmd(
+          p.takenAt ?? p.createdAt,
+          p.takenAt ? (p.takenAtPrecision ?? "exact") : "exact",
+          userTimeZone,
+        );
+        return `${ymd.y}-${String(ymd.m).padStart(2, "0")}` === month;
+      });
+    },
+    [userTimeZone],
+  );
+
+  const basePoints = useMemo(
+    () => filterPointsByMonth(validPoints, monthFilter),
+    [validPoints, monthFilter, filterPointsByMonth],
+  );
+
+  const baseTrips = useMemo(() => segmentTravelTrips(basePoints), [basePoints]);
+  const togetherIds = useMemo(() => extractTogetherMomentIds(baseTrips), [baseTrips]);
+  const showTogetherToggle = togetherIds.size > 0 && togetherIds.size < basePoints.length;
+  const effectiveTogetherOnly = togetherOnly && showTogetherToggle;
+
+  const filteredPoints = useMemo(
+    () => (effectiveTogetherOnly ? basePoints.filter((p) => togetherIds.has(p.id)) : basePoints),
+    [basePoints, effectiveTogetherOnly, togetherIds],
+  );
 
   const pointById = useMemo(() => new Map(filteredPoints.map((p) => [p.id, p])), [filteredPoints]);
 
-  const trips = useMemo(() => segmentTravelTrips(filteredPoints), [filteredPoints]);
+  const trips = useMemo(
+    () => (effectiveTogetherOnly ? segmentTravelTrips(filteredPoints) : baseTrips),
+    [effectiveTogetherOnly, filteredPoints, baseTrips],
+  );
+  const regions = useMemo(() => groupMomentsIntoRegions(filteredPoints), [filteredPoints]);
+  const initialTarget = useMemo(
+    () => resolveInitialMapTarget(regions, filteredPoints),
+    [regions, filteredPoints],
+  );
+  const viewportMoments = useMemo(
+    () => filterMomentsInViewport(filteredPoints, exactViewportBbox),
+    [filteredPoints, exactViewportBbox],
+  );
   const momentToTripStopMap = useMemo(() => buildMomentToTripStopMap(trips), [trips]);
   const focusPoint = useMemo(
     () => (focusMomentId ? (filteredPoints.find((p) => p.id === focusMomentId) ?? null) : null),
@@ -682,11 +761,6 @@ export function MomentMap({
     [filteredPoints, showRoute],
   );
 
-  const bounds = useMemo<LatLngBoundsExpression | null>(() => {
-    if (filteredPoints.length < 2) return null;
-    return latLngBounds(filteredPoints.map((p) => [p.lat, p.lng] as [number, number])).pad(0.18);
-  }, [filteredPoints]);
-
   const fallbackCenter = useMemo<[number, number]>(
     () =>
       filteredPoints.length > 0
@@ -695,6 +769,15 @@ export function MomentMap({
     [filteredPoints],
   );
 
+  const activeRegionId =
+    selectedRegionId === "all"
+      ? null
+      : selectedRegionId && regions.some((r) => r.id === selectedRegionId)
+        ? selectedRegionId
+        : focusPoint
+          ? null
+          : (regions[0]?.id ?? null);
+
   const activeCarousel = useMemo(
     () => resolveActiveCarousel(carouselState, pointById, focusPoint),
     [carouselState, pointById, focusPoint],
@@ -702,6 +785,35 @@ export function MomentMap({
   const activeItem = activeCarousel?.items[activeCarousel.index] ?? null;
   const activeTripMatch = activeItem ? (momentToTripStopMap.get(activeItem.id) ?? null) : null;
   const showStaticLayers = shouldRenderStaticMapLayers(rewindPhase);
+
+  const handleExactViewportChange = useCallback((bbox: ViewportBbox) => {
+    setExactViewportBbox((prev) => {
+      if (
+        prev &&
+        Math.abs(prev[0] - bbox[0]) < 1e-6 &&
+        Math.abs(prev[1] - bbox[1]) < 1e-6 &&
+        Math.abs(prev[2] - bbox[2]) < 1e-6 &&
+        Math.abs(prev[3] - bbox[3]) < 1e-6
+      ) {
+        return prev;
+      }
+      return bbox;
+    });
+  }, []);
+
+  const issueCameraCommand = useCallback(
+    (target: MapCameraTarget | null, animate = true, padding: [number, number] = [36, 36]) => {
+      if (!target) return;
+      cameraNonceRef.current += 1;
+      setCameraCommand({
+        nonce: cameraNonceRef.current,
+        target,
+        animate,
+        padding,
+      });
+    },
+    [],
+  );
 
   const handleDismissPreview = useCallback(() => {
     onFocusHandled?.();
@@ -718,19 +830,85 @@ export function MomentMap({
     setExpanded(nextExpanded);
   }, []);
 
+  const handleSelectRegion = useCallback(
+    (region: MapRegion<ValidMapMoment>) => {
+      setSavedCamera(null);
+      onFocusHandled?.();
+      setSelectedRegionId(region.id);
+      issueCameraCommand(resolveRegionCameraTarget(region, { maxZoom: 14 }), true);
+    },
+    [onFocusHandled, issueCameraCommand],
+  );
+
+  const handleFitAll = useCallback(() => {
+    setSavedCamera(null);
+    onFocusHandled?.();
+    setSelectedRegionId("all");
+    issueCameraCommand(resolveFitAllCameraTarget(filteredPoints, { maxZoom: 15 }), true);
+  }, [onFocusHandled, filteredPoints, issueCameraCommand]);
+
+  const handleToggleTogetherOnly = useCallback(() => {
+    const nextTogetherOnly = !effectiveTogetherOnly;
+    const nextPoints = nextTogetherOnly
+      ? basePoints.filter((p) => togetherIds.has(p.id))
+      : basePoints;
+    const nextRegions = groupMomentsIntoRegions(nextPoints);
+    const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints);
+
+    setTogetherOnly(nextTogetherOnly);
+    setCarouselState(null);
+    setSelectedClusterId(null);
+    setSelectedRegionId(null);
+    onFocusHandled?.();
+    if (rewindPhase !== "idle") {
+      handleCloseRewind();
+    }
+    setSavedCamera(null);
+    issueCameraCommand(nextTarget, true);
+  }, [
+    effectiveTogetherOnly,
+    basePoints,
+    togetherIds,
+    onFocusHandled,
+    rewindPhase,
+    handleCloseRewind,
+    issueCameraCommand,
+  ]);
+
   const handleMonthFilterChange = useCallback(
     (nextMonth: string) => {
+      const nextBasePoints = filterPointsByMonth(validPoints, nextMonth);
+      const nextBaseTrips = segmentTravelTrips(nextBasePoints);
+      const nextTogetherIds = extractTogetherMomentIds(nextBaseTrips);
+      const nextShowTogether =
+        nextTogetherIds.size > 0 && nextTogetherIds.size < nextBasePoints.length;
+      const nextPoints =
+        togetherOnly && nextShowTogether
+          ? nextBasePoints.filter((p) => nextTogetherIds.has(p.id))
+          : nextBasePoints;
+      const nextRegions = groupMomentsIntoRegions(nextPoints);
+      const nextTarget = resolveInitialMapTarget(nextRegions, nextPoints);
+
       setMonthFilter(nextMonth);
       setCarouselState(null);
       setSelectedClusterId(null);
+      setSelectedRegionId(null);
       onFocusHandled?.();
       if (rewindPhase !== "idle") {
         handleCloseRewind();
       }
       setSavedCamera(null);
-      setFitNonce((n) => n + 1);
+      issueCameraCommand(nextTarget, true);
     },
-    [onFocusHandled, rewindPhase, handleCloseRewind],
+    [
+      filterPointsByMonth,
+      validPoints,
+      togetherOnly,
+      onFocusHandled,
+      rewindPhase,
+      handleCloseRewind,
+      issueCameraCommand,
+    ],
   );
 
   const syncIdleTripForMoment = useCallback(
@@ -755,17 +933,36 @@ export function MomentMap({
   );
 
   const handleSelectCluster = useCallback(
-    (clusterId: number, lat: number, lng: number, currentZoom: number) => {
-      const expansionZoom = Math.min(clusterIndex.getClusterExpansionZoom(clusterId), 17);
+    (clusterId: number, currentZoom: number) => {
+      const leaves = clusterIndex.getLeaves(clusterId, Infinity);
+      const leafCoords = leaves.map((leaf) => {
+        const [lng, lat] = leaf.geometry.coordinates as [number, number];
+        return [lat, lng] as [number, number];
+      });
       const map = mapInstanceRef.current;
-      if (map && currentZoom < 16 && expansionZoom > currentZoom) {
-        map.flyTo([lat, lng], expansionZoom, { duration: 0.35 });
+      const decision = resolveClusterTapDecision({
+        leafCoords,
+        currentZoom: map ? map.getZoom() : currentZoom,
+      });
+
+      if (decision.action === "fitBounds" && map) {
+        map.fitBounds(decision.bounds, {
+          padding: [48, 48],
+          maxZoom: decision.maxZoom,
+          animate: true,
+        });
         return;
       }
-      const leaves = clusterIndex.getLeaves(clusterId, 50);
+
       const leafMoments = leaves
         .map((leaf) => pointById.get(leaf.properties.momentId))
-        .filter((m): m is ValidMapMoment => Boolean(m));
+        .filter((m): m is ValidMapMoment => Boolean(m))
+        .sort(
+          (a, b) =>
+            new Date(b.takenAt ?? b.createdAt).getTime() -
+              new Date(a.takenAt ?? a.createdAt).getTime() || a.id.localeCompare(b.id),
+        )
+        .slice(0, 50);
       if (leafMoments.length > 0) {
         onFocusHandled?.();
         setSelectedClusterId(clusterId);
@@ -895,6 +1092,87 @@ export function MomentMap({
   const routeStartId = filteredPoints[0]?.id ?? null;
   const routeEndId = filteredPoints[filteredPoints.length - 1]?.id ?? null;
 
+  const renderRegionTogetherChips = (isFullscreen: boolean) => {
+    if (rewindPhase !== "idle" || (regions.length < 2 && !showTogetherToggle)) {
+      return null;
+    }
+
+    return (
+      <div
+        className={cn(
+          "chat-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5",
+          isFullscreen && "pointer-events-auto",
+        )}
+      >
+        {showTogetherToggle && (
+          <button
+            type="button"
+            aria-pressed={effectiveTogetherOnly}
+            onClick={handleToggleTogetherOnly}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded-full border transition-colors",
+              isFullscreen ? "px-2.5 py-0.5 text-[11px] backdrop-blur-md" : "px-2.5 py-1 text-xs",
+              effectiveTogetherOnly
+                ? "bg-primary text-primary-foreground border-primary font-semibold"
+                : isFullscreen
+                  ? "bg-background/90 text-foreground border-border/80 hover:bg-muted font-medium"
+                  : "bg-card text-foreground border-border/80 hover:bg-muted font-medium",
+            )}
+          >
+            <Heart className="size-3 shrink-0" />
+            <span>{t("mapTogetherOnly")}</span>
+          </button>
+        )}
+
+        {regions.length >= 2 && (
+          <>
+            <button
+              type="button"
+              onClick={handleFitAll}
+              className={cn(
+                "shrink-0 rounded-full border transition-colors",
+                isFullscreen ? "px-2.5 py-0.5 text-[11px] backdrop-blur-md" : "px-2.5 py-1 text-xs",
+                activeRegionId === null
+                  ? "bg-primary text-primary-foreground border-primary font-semibold"
+                  : isFullscreen
+                    ? "bg-background/90 text-foreground border-border/80 hover:bg-muted font-medium"
+                    : "bg-card text-foreground border-border/80 hover:bg-muted font-medium",
+              )}
+            >
+              {t("mapRegionAll")}
+            </button>
+            {regions.map((region) => {
+              const active = activeRegionId === region.id;
+              return (
+                <button
+                  key={region.id}
+                  type="button"
+                  onClick={() => handleSelectRegion(region)}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1 rounded-full border transition-colors",
+                    isFullscreen
+                      ? "px-2.5 py-0.5 text-[11px] backdrop-blur-md"
+                      : "px-2.5 py-1 text-xs",
+                    active
+                      ? "bg-primary text-primary-foreground border-primary font-semibold"
+                      : isFullscreen
+                        ? "bg-background/90 text-foreground border-border/80 hover:bg-muted font-medium"
+                        : "bg-card text-foreground border-border/80 hover:bg-muted font-medium",
+                  )}
+                >
+                  <span className="max-w-[140px] truncate">
+                    {region.label ?? t("mapRegionUnnamed")}
+                  </span>
+                  <span className="tabular-nums opacity-75">· {region.count}</span>
+                </button>
+              );
+            })}
+          </>
+        )}
+      </div>
+    );
+  };
+
   const renderAtlasCanvas = (isFullscreen: boolean) => {
     const showMonthFilter = (showRoute || isFullscreen) && monthOptions.length > 1;
     return (
@@ -905,7 +1183,7 @@ export function MomentMap({
           "group/atlas relative w-full overflow-hidden outline-none",
           isFullscreen
             ? "h-full"
-            : "shadow-soft h-[400px] max-h-[56svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
+            : "shadow-soft h-[340px] max-h-[48svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
         )}
       >
         <MapContainer
@@ -981,11 +1259,12 @@ export function MomentMap({
             routeStartId={routeStartId}
             routeEndId={routeEndId}
             showRoute={showStaticLayers && showRoute}
-            bounds={bounds}
+            initialTarget={initialTarget}
             fallbackCenter={fallbackCenter}
             initialCamera={savedCamera}
-            fitNonce={fitNonce}
+            cameraCommand={cameraCommand}
             focusPoint={focusPoint}
+            onExactViewportChange={handleExactViewportChange}
             onSelectCluster={handleSelectCluster}
             onSelectSingle={handleSelectSingle}
             onMapClick={() => {
@@ -1081,11 +1360,7 @@ export function MomentMap({
               <button
                 type="button"
                 aria-label={t("mapFitAll")}
-                onClick={() => {
-                  setSavedCamera(null);
-                  onFocusHandled?.();
-                  setFitNonce((n) => n + 1);
-                }}
+                onClick={handleFitAll}
                 className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted grid size-7 shrink-0 place-items-center rounded-full border backdrop-blur-md"
               >
                 <LocateFixed className="size-3.5" />
@@ -1133,6 +1408,8 @@ export function MomentMap({
               ))}
             </div>
           )}
+
+          {isFullscreen && renderRegionTogetherChips(true)}
         </div>
 
         {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 (전체화면 데스크톱만 대형 팝오버 카드) */}
@@ -1442,9 +1719,94 @@ export function MomentMap({
     );
   };
 
+  const stripItems = viewportMoments.slice(0, MAX_STRIP_ITEMS);
+  const overflowCount = Math.max(0, viewportMoments.length - MAX_STRIP_ITEMS);
+
   return (
     <>
-      {!expanded && renderAtlasCanvas(false)}
+      {!expanded && (
+        <div className="space-y-2.5">
+          {renderRegionTogetherChips(false)}
+
+          {renderAtlasCanvas(false)}
+
+          {rewindPhase === "idle" && (
+            <div className="border-border/70 bg-card/85 shadow-soft rounded-2xl border p-2.5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-muted-foreground text-xs font-medium tabular-nums">
+                  {t("mapViewportCount", { count: viewportMoments.length })}
+                </span>
+                {viewportMoments.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFitAll}
+                    className="text-primary hover:bg-muted rounded-full px-2 py-0.5 text-xs font-medium transition-colors"
+                  >
+                    {t("mapFitAll")}
+                  </button>
+                )}
+              </div>
+
+              {viewportMoments.length > 0 ? (
+                <div className="chat-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+                  {stripItems.map((item) => {
+                    const isSelected = activeItem?.id === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-label={
+                          item.caption?.trim() || item.placeName?.trim() || t("altDefault")
+                        }
+                        onClick={() => onOpenMoment(item.id, viewportMoments)}
+                        className={cn(
+                          "bg-muted relative size-16 shrink-0 overflow-hidden rounded-xl ring-1 ring-black/8 transition-transform active:scale-[0.97] dark:ring-white/12",
+                          isSelected && "ring-primary ring-offset-background ring-2 ring-offset-1",
+                        )}
+                      >
+                        {item.thumbUrl || item.mediaKind === "image" ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={item.thumbUrl ?? item.mediaUrl}
+                            alt=""
+                            decoding="async"
+                            className="size-full object-cover"
+                          />
+                        ) : (
+                          <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                            <Film className="size-4 opacity-80" />
+                          </span>
+                        )}
+                        {item.mediaKind === "video" && (
+                          <span className="absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-zinc-900/70 text-zinc-50">
+                            <Play className="ml-0.5 size-2 fill-current" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {overflowCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewportMoments[MAX_STRIP_ITEMS];
+                        if (target) onOpenMoment(target.id, viewportMoments);
+                      }}
+                      className="border-border/80 bg-muted/60 text-foreground hover:bg-muted grid size-16 shrink-0 place-items-center rounded-xl border px-1 text-center text-xs font-semibold tabular-nums transition-colors"
+                    >
+                      {t("mapStripMore", { count: overflowCount })}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <p className="text-muted-foreground py-2 text-center text-xs">
+                  {t("mapViewportEmpty")}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <DialogPrimitive.Root open={expanded} onOpenChange={handleToggleExpanded}>
         <DialogPrimitive.Portal>

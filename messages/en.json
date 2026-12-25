@@ -590,7 +590,13 @@
     "selectMonthAction": "Select month",
     "deselectMonthAction": "Deselect month",
     "selectAllLoaded": "Select all",
-    "deselectAllLoaded": "Deselect all"
+    "deselectAllLoaded": "Deselect all",
+    "mapTogetherOnly": "Together only",
+    "mapRegionAll": "All",
+    "mapRegionUnnamed": "Saved area",
+    "mapViewportCount": "{count, plural, one {# moment in this area} other {# moments in this area}}",
+    "mapViewportEmpty": "Pan or zoom out to see memories here",
+    "mapStripMore": "+{count} more"
   },
   "meetups": {
     "title": "Places we've been",

@@ -590,7 +590,13 @@
     "selectMonthAction": "이 달 전체 선택",
     "deselectMonthAction": "이 달 선택 해제",
     "selectAllLoaded": "전체 선택",
-    "deselectAllLoaded": "전체 해제"
+    "deselectAllLoaded": "전체 해제",
+    "mapTogetherOnly": "함께한 곳",
+    "mapRegionAll": "전체",
+    "mapRegionUnnamed": "기록된 곳",
+    "mapViewportCount": "이 영역의 기록 {count}장",
+    "mapViewportEmpty": "지도를 움직여 다른 곳의 기록을 둘러보세요",
+    "mapStripMore": "+{count}장 더 보기"
   },
   "meetups": {
     "title": "함께한 곳",
