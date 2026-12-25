@@ -246,4 +246,29 @@ describe("travel-rewind 세그멘테이션·경로 엔진", () => {
     expect(clampRewindIndices(trips, 99, 99)).toEqual({ tripIndex: 1, stopIndex: 0 });
     expect(clampRewindIndices(trips, 0, 5)).toEqual({ tripIndex: 0, stopIndex: 1 });
   });
+
+  it("clampRewindIndices: NaN·Infinity·비숫자 입력을 0으로 안전하게 폴백한다", () => {
+    const t0 = new Date("2026-05-01T10:00:00.000Z").getTime();
+    const trips = segmentTravelTrips([
+      makeMoment("m1", { takenAt: new Date(t0), lat: 37.5665, lng: 126.978, placeName: "서울" }),
+      makeMoment("m2", {
+        takenAt: new Date(t0 + 4 * 3_600_000),
+        lat: 37.52,
+        lng: 127.02,
+        placeName: "강남",
+      }),
+    ]);
+
+    expect(clampRewindIndices(trips, Number.NaN, 1)).toEqual({ tripIndex: 0, stopIndex: 1 });
+    expect(clampRewindIndices(trips, 0, Number.NaN)).toEqual({ tripIndex: 0, stopIndex: 0 });
+    expect(clampRewindIndices(trips, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY)).toEqual({
+      tripIndex: 0,
+      stopIndex: 0,
+    });
+    const mouseEventLike = { type: "click" } as unknown as number;
+    expect(clampRewindIndices(trips, mouseEventLike, mouseEventLike)).toEqual({
+      tripIndex: 0,
+      stopIndex: 0,
+    });
+  });
 });

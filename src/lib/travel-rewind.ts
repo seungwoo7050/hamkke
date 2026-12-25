@@ -358,10 +358,11 @@ export function clampRewindIndices(
   stopIndex = 0,
 ): { tripIndex: number; stopIndex: number } {
   if (trips.length === 0) return { tripIndex: 0, stopIndex: 0 };
-  const safeTripIdx = Math.max(0, Math.min(trips.length - 1, Math.trunc(tripIndex)));
+  const rawTripIdx = Number.isFinite(tripIndex) ? Math.trunc(tripIndex) : 0;
+  const safeTripIdx = Math.max(0, Math.min(trips.length - 1, rawTripIdx));
   const stopsCount = trips[safeTripIdx]?.stops.length ?? 0;
-  const safeStopIdx =
-    stopsCount === 0 ? 0 : Math.max(0, Math.min(stopsCount - 1, Math.trunc(stopIndex)));
+  const rawStopIdx = Number.isFinite(stopIndex) ? Math.trunc(stopIndex) : 0;
+  const safeStopIdx = stopsCount === 0 ? 0 : Math.max(0, Math.min(stopsCount - 1, rawStopIdx));
   return { tripIndex: safeTripIdx, stopIndex: safeStopIdx };
 }
 
