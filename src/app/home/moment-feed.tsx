@@ -5,15 +5,17 @@ import dynamic from "next/dynamic";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
-  ArrowRight,
   ArrowUpDown,
   Calendar,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Film,
+  Flag,
   Grid3X3,
   ImagePlus,
   LayoutTemplate,
@@ -23,6 +25,7 @@ import {
   Plus,
   RotateCcw,
   ScanSearch,
+  Sparkles,
   X,
 } from "lucide-react";
 import { cn } from "cn";
@@ -41,6 +44,7 @@ import {
   DrawerTrigger,
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
+import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
 import { composeMomentTakenAt, momentDateInputValue, momentTimeInputValue } from "@/lib/datetime";
 import { computeImageVisualHashes } from "@/lib/media-fingerprint";
@@ -55,6 +59,7 @@ import {
   LOCATION_SYNC_WINDOW_OPTIONS,
   type LocationSyncWindowMinutes,
 } from "@/lib/moment-location-sync";
+import { SPRING_SNAPPY, triggerLightHaptic, useReducedMotionSafe } from "@/lib/motion";
 import {
   acquireScreenWakeLock,
   computeFileSha256,
@@ -76,6 +81,7 @@ import {
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC, useTRPCClient } from "@/trpc/client";
 import { useLocationSharing } from "./location-context";
+import { BulkMetaActionBar } from "./memories/bulk-meta-action-bar";
 import { buildStoryChapters } from "./memories/editorial-layout";
 import {
   CompactPhotoGrid,
@@ -85,6 +91,11 @@ import {
   StoryChapterList,
 } from "./memories/moment-gallery";
 import { EmptyRow } from "./memories/section";
+import {
+  AnomalyReviewCard,
+  SuggestionReviewCard,
+  type ReviewAnomalyItem,
+} from "./memories/suggestion-review-card";
 import { useThumbnailBackfill } from "./memories/use-thumbnail-backfill";
 import { useMyTimeZone, usePartnerName, useSpace } from "./space-context";
 import { UpgradeHint } from "./upgrade-hint";
@@ -97,9 +108,8 @@ const MomentMap = dynamic(() => import("./moment-map").then((m) => m.MomentMap),
 
 type Moment = inferRouterOutputs<AppRouter>["moment"]["list"]["moments"][number];
 type EditableMoment = MapMoment;
-type LocationSuggestionItem =
-  inferRouterOutputs<AppRouter>["moment"]["locationSuggestions"]["suggestions"][number];
-type ViewMode = "story" | "grid" | "map" | "missingMeta";
+type ViewMode = "story" | "grid" | "map" | "needsReview";
+type ReviewFilter = "needsReview" | "missingMeta" | "suspect";
 type SortMode = "takenAt" | "createdAt";
 
 function formatVideoDuration(sec: number) {
@@ -114,12 +124,15 @@ export function MomentFeed() {
   const { currentUserId } = useSpace();
   const userTimeZone = useMyTimeZone();
   const partnerName = usePartnerName();
+  const { me } = useLocationSharing();
+  const reduced = useReducedMotionSafe();
   const t = useTranslations("moments");
   const tc = useTranslations("common");
   const fmt = useFormat();
 
   const [addOpen, setAddOpen] = useState(false);
   const [view, setView] = useState<ViewMode>("story");
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("needsReview");
   const [sort, setSort] = useState<SortMode>("takenAt");
   const [focusMomentId, setFocusMomentId] = useState<string | null>(null);
   const [lightboxState, setLightboxState] = useState<{
@@ -130,9 +143,14 @@ export function MomentFeed() {
   const [syncWindow, setSyncWindow] = useState<LocationSyncWindowMinutes>(
     DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   );
-  const [excludedSuggestionIds, setExcludedSuggestionIds] = useState<Set<string>>(() => new Set());
+  const [suggestionSelection, setSuggestionSelection] = useState<Record<string, boolean>>({});
+  const [selectedDateIdxByMoment, setSelectedDateIdxByMoment] = useState<Record<string, number>>(
+    {},
+  );
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedMomentIds, setSelectedMomentIds] = useState<Set<string>>(() => new Set());
 
-  const filter = view === "missingMeta" ? "missingMeta" : "all";
+  const filter = view === "needsReview" ? reviewFilter : "all";
   const listQuery = useInfiniteQuery({
     ...trpc.moment.list.infiniteQueryOptions(
       { limit: 20, sort, filter },
@@ -145,9 +163,9 @@ export function MomentFeed() {
     enabled: view === "map",
     staleTime: 5 * 60_000,
   });
-  const suggestionsQuery = useQuery({
-    ...trpc.moment.locationSuggestions.queryOptions({ windowMinutes: syncWindow }),
-    enabled: view === "missingMeta",
+  const reviewQuery = useQuery({
+    ...trpc.moment.reviewOverview.queryOptions({ windowMinutes: syncWindow }),
+    enabled: view === "needsReview",
   });
 
   const invalidateMoments = useCallback(() => {
@@ -184,15 +202,41 @@ export function MomentFeed() {
   );
   const scanMutation = useMutation(trpc.moment.scanMissingMetadata.mutationOptions());
   const applySuggestionsMutation = useMutation(
-    trpc.moment.applyLocationSuggestions.mutationOptions({
-      onSuccess: (res) => {
-        setExcludedSuggestionIds(new Set());
+    trpc.moment.applyMetadataSuggestions.mutationOptions({
+      onSuccess: () => {
+        setSuggestionSelection({});
         invalidateMoments();
-        if (res.applied > 0) {
-          toast(t("syncAppliedToast", { count: res.applied }));
-        }
       },
       onError: (err) => toast.error(err.message || t("syncApplyFailed")),
+    }),
+  );
+  const flagMutation = useMutation(
+    trpc.moment.flagMetadata.mutationOptions({
+      onSuccess: () => {
+        invalidateMoments();
+        toast(t("flaggedMovedToast"));
+      },
+      onError: (err) => toast.error(err.message),
+    }),
+  );
+  const verifyMutation = useMutation(
+    trpc.moment.verifyMetadata.mutationOptions({
+      onSuccess: () => {
+        invalidateMoments();
+      },
+      onError: (err) => toast.error(err.message),
+    }),
+  );
+  const bulkUpdateMutation = useMutation(
+    trpc.moment.bulkUpdate.mutationOptions({
+      onSuccess: () => invalidateMoments(),
+      onError: (err) => toast.error(err.message),
+    }),
+  );
+  const bulkShiftMutation = useMutation(
+    trpc.moment.bulkShiftTime.mutationOptions({
+      onSuccess: () => invalidateMoments(),
+      onError: (err) => toast.error(err.message),
     }),
   );
   const [scanning, setScanning] = useState(false);
@@ -202,6 +246,8 @@ export function MomentFeed() {
     [listQuery.data],
   );
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
+  const suspectMetaCount = listQuery.data?.pages[0]?.suspectMetaCount ?? 0;
+  const needsReviewCount = listQuery.data?.pages[0]?.needsReviewCount ?? missingMetaCount;
   const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
   const locatedCount = useMemo(
     () => moments.filter((m) => m.lat !== null && m.lng !== null).length,
@@ -210,17 +256,26 @@ export function MomentFeed() {
 
   useThumbnailBackfill({
     moments,
-    enabled: view === "story" || view === "grid" || view === "missingMeta",
+    enabled: view === "story" || view === "grid" || view === "needsReview",
     onBackfilled: handleThumbBackfilled,
   });
 
+  const anomalies = useMemo(() => reviewQuery.data?.anomalies ?? [], [reviewQuery.data?.anomalies]);
   const suggestions = useMemo(
-    () => suggestionsQuery.data?.suggestions ?? [],
-    [suggestionsQuery.data?.suggestions],
+    () => reviewQuery.data?.suggestions ?? [],
+    [reviewQuery.data?.suggestions],
+  );
+  const isSuggestionChecked = useCallback(
+    (s: (typeof suggestions)[number]) => {
+      if (s.momentId in suggestionSelection) return Boolean(suggestionSelection[s.momentId]);
+      // 장거리 공존 증거 없는 파트너 추천은 기본 체크 해제
+      return s.coLocationVerified;
+    },
+    [suggestionSelection],
   );
   const selectedSuggestions = useMemo(
-    () => suggestions.filter((s) => !excludedSuggestionIds.has(s.momentId)),
-    [suggestions, excludedSuggestionIds],
+    () => suggestions.filter(isSuggestionChecked),
+    [suggestions, isSuggestionChecked],
   );
 
   function syncWindowLabel(minutes: LocationSyncWindowMinutes) {
@@ -229,26 +284,34 @@ export function MomentFeed() {
     return t("syncWindow60");
   }
 
-  function formatSyncSource(s: Pick<LocationSuggestionItem, "isFromPartner">) {
-    return s.isFromPartner ? t("syncFromPartner", { name: partnerName }) : t("syncFromMe");
+  function toggleSuggestion(momentId: string, currentChecked: boolean) {
+    setSuggestionSelection((prev) => ({ ...prev, [momentId]: !currentChecked }));
   }
 
-  function formatSyncDiff(s: Pick<LocationSuggestionItem, "diffMinutes">) {
-    return s.diffMinutes <= 0
-      ? t("syncDiffSameMinute")
-      : t("syncDiffMinutes", { minutes: s.diffMinutes });
-  }
-
-  function toggleSuggestion(momentId: string) {
-    setExcludedSuggestionIds((prev) => {
+  function toggleMomentSelection(id: string) {
+    setSelectedMomentIds((prev) => {
       const next = new Set(prev);
-      if (next.has(momentId)) {
-        next.delete(momentId);
-      } else {
-        next.add(momentId);
-      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
+  }
+
+  function clearBulkSelection() {
+    setSelectMode(false);
+    setSelectedMomentIds(new Set());
+  }
+
+  async function handleQuickFixAnomaly(anomaly: ReviewAnomalyItem) {
+    const tzOffset = anomaly.items.find(
+      (i) => i.suggestedOffsetHours != null,
+    )?.suggestedOffsetHours;
+    if (tzOffset == null) return;
+    await bulkShiftMutation.mutateAsync({
+      ids: [anomaly.momentId],
+      offsetMinutes: tzOffset * 60,
+    });
+    toast(t("anomalyFixedToast"));
   }
 
   async function handleScanOriginals() {
@@ -349,7 +412,7 @@ export function MomentFeed() {
       <div className="mb-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-foreground text-lg font-bold tracking-tight">{t("title")}</h2>
-          {moments.length > 0 && view !== "missingMeta" && (
+          {moments.length > 0 && view !== "needsReview" && (
             <p className="text-muted-foreground text-xs">
               {locatedCount > 0
                 ? t("summaryCounts", { count: moments.length, places: locatedCount })
@@ -382,28 +445,89 @@ export function MomentFeed() {
       </div>
 
       {/* 보기 모드 3-탭 + 정렬 */}
-      {view === "missingMeta" ? (
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => setView("story")}
-            className="text-muted-foreground -ml-2"
+      {view === "needsReview" ? (
+        <div className="mb-3 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                clearBulkSelection();
+                setView("story");
+              }}
+              className="text-muted-foreground -ml-2"
+            >
+              <ChevronLeft className="size-4" />
+              {t("backToGallery")}
+            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant={selectMode ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => {
+                  triggerLightHaptic();
+                  if (selectMode) clearBulkSelection();
+                  else setSelectMode(true);
+                }}
+              >
+                <CheckSquare className="size-3.5" />
+                {selectMode ? t("bulkDoneSelect") : t("bulkSelectBtn")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                onClick={() => setSort((prev) => (prev === "takenAt" ? "createdAt" : "takenAt"))}
+              >
+                <ArrowUpDown className="size-3.5" />
+                {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
+              </Button>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={t("reviewFilterLabel")}
+            className="bg-muted inline-flex self-start rounded-full p-1 ring-1 ring-black/6 ring-inset dark:ring-white/10"
           >
-            <ChevronLeft className="size-4" />
-            {t("backToGallery")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground"
-            onClick={() => setSort((prev) => (prev === "takenAt" ? "createdAt" : "takenAt"))}
-          >
-            <ArrowUpDown className="size-3.5" />
-            {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
-          </Button>
+            {(
+              [
+                { id: "needsReview", label: t("reviewTabAll", { count: needsReviewCount }) },
+                { id: "missingMeta", label: t("reviewTabMissing", { count: missingMetaCount }) },
+                { id: "suspect", label: t("reviewTabSuspect", { count: suspectMetaCount }) },
+              ] as const
+            ).map((tab) => {
+              const active = reviewFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    triggerLightHaptic();
+                    setReviewFilter(tab.id);
+                  }}
+                  className={cn(
+                    "relative touch-manipulation rounded-full px-3 py-1 text-xs font-medium transition-colors active:scale-[0.97]",
+                    active ? "text-primary-foreground font-semibold" : "text-muted-foreground",
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={reduced ? undefined : "review-filter-pill"}
+                      transition={SPRING_SNAPPY}
+                      className="bg-primary absolute inset-0 rounded-full"
+                    />
+                  )}
+                  <span className="relative z-10 tabular-nums">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -416,7 +540,10 @@ export function MomentFeed() {
               type="button"
               role="tab"
               aria-selected={view === "story"}
-              onClick={() => setView("story")}
+              onClick={() => {
+                clearBulkSelection();
+                setView("story");
+              }}
               className={cn(
                 "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
                 view === "story"
@@ -446,7 +573,10 @@ export function MomentFeed() {
               type="button"
               role="tab"
               aria-selected={view === "map"}
-              onClick={() => setView("map")}
+              onClick={() => {
+                clearBulkSelection();
+                setView("map");
+              }}
               className={cn(
                 "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
                 view === "map"
@@ -460,36 +590,57 @@ export function MomentFeed() {
           </div>
 
           {view !== "map" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="text-muted-foreground"
-              onClick={() => setSort((prev) => (prev === "takenAt" ? "createdAt" : "takenAt"))}
-            >
-              <ArrowUpDown className="size-3.5" />
-              {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
-            </Button>
+            <div className="flex items-center gap-1">
+              {view === "grid" && (
+                <Button
+                  type="button"
+                  variant={selectMode ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={() => {
+                    triggerLightHaptic();
+                    if (selectMode) clearBulkSelection();
+                    else setSelectMode(true);
+                  }}
+                >
+                  <CheckSquare className="size-3.5" />
+                  {selectMode ? t("bulkDoneSelect") : t("bulkSelectBtn")}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                onClick={() => setSort((prev) => (prev === "takenAt" ? "createdAt" : "takenAt"))}
+              >
+                <ArrowUpDown className="size-3.5" />
+                {sort === "takenAt" ? t("sortTakenAt") : t("sortCreatedAt")}
+              </Button>
+            </div>
           )}
         </div>
       )}
 
       {/* 조건부 조용한 1줄 정리 배너 */}
-      {missingMetaCount > 0 && view !== "missingMeta" && view !== "map" && (
+      {needsReviewCount > 0 && view !== "needsReview" && view !== "map" && (
         <button
           type="button"
-          onClick={() => setView("missingMeta")}
-          className="bg-muted/70 hover:bg-muted duration-fast ease-standard mb-4 flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs transition-colors"
+          onClick={() => setView("needsReview")}
+          className="bg-muted/70 hover:bg-muted duration-fast ease-standard mb-4 flex w-full touch-manipulation items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs transition-colors active:scale-[0.99]"
         >
           <span className="text-foreground flex min-w-0 items-center gap-2 font-medium">
             <AlertCircle className="text-dusk-ink size-4 shrink-0" />
-            <span className="truncate">{t("missingBanner", { count: missingMetaCount })}</span>
+            <span className="truncate">
+              {t("needsReviewBannerPrefix")}
+              <RollingNumber value={needsReviewCount} className="font-semibold" />
+              {t("needsReviewBannerSuffix")}
+            </span>
           </span>
           <ChevronRight className="text-muted-foreground size-4 shrink-0" />
         </button>
       )}
 
-      {view === "missingMeta" && unscannedMissingCount > 0 && (
+      {view === "needsReview" && unscannedMissingCount > 0 && (
         <div className="bg-muted/60 mb-3 flex flex-col items-start gap-2 rounded-lg p-3">
           <p className="text-muted-foreground text-xs">{t("scanBannerDesc")}</p>
           <Button
@@ -509,14 +660,43 @@ export function MomentFeed() {
         </div>
       )}
 
-      {view === "missingMeta" && missingMetaCount > 0 && (
+      {view === "needsReview" && missingMetaCount > 0 && (
         <p className="text-muted-foreground mb-3 text-xs leading-relaxed">{t("mobileGpsHint")}</p>
       )}
 
-      {view === "missingMeta" &&
-        missingMetaCount > 0 &&
-        suggestionsQuery.data?.hasAnyLocatedMoments && (
-          <div className="border-border bg-muted/50 mb-3 flex flex-col gap-2.5 rounded-xl border p-3">
+      {view === "needsReview" && anomalies.length > 0 && (
+        <div className="border-border bg-muted/50 mb-3 flex flex-col gap-2 rounded-2xl border p-3">
+          <div className="flex items-center gap-1.5">
+            <Sparkles className="text-dusk-ink size-4 shrink-0" />
+            <span className="text-foreground text-xs font-semibold">
+              {t("anomalySectionTitle")}
+            </span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <AnimatePresence initial={false}>
+              {anomalies.map((anom) => (
+                <AnomalyReviewCard
+                  key={anom.momentId}
+                  anomaly={anom}
+                  timeZone={userTimeZone}
+                  applying={bulkShiftMutation.isPending}
+                  onApplyFix={(a) => void handleQuickFixAnomaly(a)}
+                  onEdit={(id) => {
+                    const found = moments.find((m) => m.id === id);
+                    if (found) setEditing(found);
+                  }}
+                  onVerify={(id) => void verifyMutation.mutateAsync({ ids: [id] })}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
+        </div>
+      )}
+
+      {view === "needsReview" &&
+        needsReviewCount > 0 &&
+        (reviewQuery.data?.hasAnyLocatedMoments || suggestions.length > 0) && (
+          <div className="border-border bg-muted/50 mb-3 flex flex-col gap-2.5 rounded-2xl border p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <MapPin className="text-primary size-4 shrink-0" />
@@ -536,7 +716,7 @@ export function MomentFeed() {
                     aria-pressed={syncWindow === w}
                     onClick={() => {
                       setSyncWindow(w);
-                      setExcludedSuggestionIds(new Set());
+                      setSuggestionSelection({});
                     }}
                     className={cn(
                       "duration-fast ease-standard rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
@@ -563,11 +743,10 @@ export function MomentFeed() {
                     type="button"
                     className="text-muted-foreground hover:text-foreground text-[11px] font-medium underline underline-offset-2"
                     onClick={() => {
-                      if (selectedSuggestions.length === suggestions.length) {
-                        setExcludedSuggestionIds(new Set(suggestions.map((s) => s.momentId)));
-                      } else {
-                        setExcludedSuggestionIds(new Set());
-                      }
+                      const next: Record<string, boolean> = {};
+                      const selectAll = selectedSuggestions.length < suggestions.length;
+                      for (const s of suggestions) next[s.momentId] = selectAll;
+                      setSuggestionSelection(next);
                     }}
                   >
                     {selectedSuggestions.length === suggestions.length
@@ -576,56 +755,22 @@ export function MomentFeed() {
                   </button>
                 </div>
 
-                <div className="chat-scrollbar flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-1">
+                <div className="chat-scrollbar flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
                   {suggestions.map((s) => {
-                    const checked = !excludedSuggestionIds.has(s.momentId);
-                    const placeLabel =
-                      s.placeName?.trim() || `${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}`;
+                    const checked = isSuggestionChecked(s);
                     return (
-                      <label
+                      <SuggestionReviewCard
                         key={s.momentId}
-                        className="bg-background/80 border-border/70 flex cursor-pointer items-center gap-2 rounded-lg border p-2 text-xs"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSuggestion(s.momentId)}
-                          className="accent-primary size-4 shrink-0"
-                        />
-                        <div className="flex shrink-0 items-center gap-1">
-                          {s.momentKind === "video" && !s.momentThumbUrl ? (
-                            <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
-                              <Film className="size-4" />
-                            </span>
-                          ) : (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={s.momentThumbUrl}
-                              alt=""
-                              className="bg-muted size-9 rounded object-cover"
-                            />
-                          )}
-                          <ArrowRight className="text-muted-foreground size-3 shrink-0" />
-                          {s.anchorKind === "video" && !s.anchorThumbUrl ? (
-                            <span className="bg-muted text-muted-foreground grid size-9 place-items-center rounded">
-                              <Film className="size-4" />
-                            </span>
-                          ) : (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={s.anchorThumbUrl}
-                              alt=""
-                              className="bg-muted size-9 rounded object-cover"
-                            />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-foreground truncate font-medium">{placeLabel}</p>
-                          <p className="text-muted-foreground truncate text-[11px]">
-                            {formatSyncSource(s)} · {formatSyncDiff(s)}
-                          </p>
-                        </div>
-                      </label>
+                        suggestion={s}
+                        checked={checked}
+                        selectedDateIndex={selectedDateIdxByMoment[s.momentId] ?? 0}
+                        partnerName={partnerName}
+                        timeZone={userTimeZone}
+                        onToggle={() => toggleSuggestion(s.momentId, checked)}
+                        onSelectDateCandidate={(idx) =>
+                          setSelectedDateIdxByMoment((prev) => ({ ...prev, [s.momentId]: idx }))
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -636,10 +781,25 @@ export function MomentFeed() {
                   disabled={selectedSuggestions.length === 0 || applySuggestionsMutation.isPending}
                   onClick={async () => {
                     const batches = chunkArray(
-                      selectedSuggestions.map((s) => ({
-                        momentId: s.momentId,
-                        anchorId: s.anchorId,
-                      })),
+                      selectedSuggestions.map((s) => {
+                        const dateIdx = selectedDateIdxByMoment[s.momentId] ?? 0;
+                        const chosenDate =
+                          s.dateCandidates?.[dateIdx]?.takenAt ?? s.suggestedTakenAt ?? null;
+                        return {
+                          momentId: s.momentId,
+                          anchorId: s.anchorId,
+                          suggestedTakenAt: chosenDate,
+                          suggestedTakenAtPrecision: s.suggestedTakenAtPrecision ?? undefined,
+                          suggestedLat: s.suggestedLat,
+                          suggestedLng: s.suggestedLng,
+                          suggestedPlaceName: s.suggestedPlaceName,
+                          source:
+                            s.reasonCode === "visual_match_cluster"
+                              ? ("inferred" as const)
+                              : ("synced" as const),
+                          allowOverwrite: s.isOverwrite,
+                        };
+                      }),
                       100,
                     );
                     let totalApplied = 0;
@@ -647,7 +807,7 @@ export function MomentFeed() {
                       const res = await applySuggestionsMutation.mutateAsync({ items });
                       totalApplied += res.applied;
                     }
-                    if (batches.length > 1 && totalApplied > 0) {
+                    if (totalApplied > 0) {
                       toast(t("syncAppliedToast", { count: totalApplied }));
                     }
                   }}
@@ -681,15 +841,15 @@ export function MomentFeed() {
               <p className="text-foreground text-sm font-semibold">{t("rewindEmptyTitle")}</p>
               <p className="text-muted-foreground text-xs">{t("mapEmpty")}</p>
             </div>
-            {missingMetaCount > 0 && (
+            {needsReviewCount > 0 && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setView("missingMeta")}
+                onClick={() => setView("needsReview")}
               >
                 <MapPin className="size-4" />
-                {t("fillMissingCta", { count: missingMetaCount })}
+                {t("fillMissingCta", { count: needsReviewCount })}
               </Button>
             )}
           </div>
@@ -704,7 +864,7 @@ export function MomentFeed() {
       ) : listQuery.isPending ? (
         <EditorialSkeleton />
       ) : moments.length === 0 ? (
-        <EmptyRow>{view === "missingMeta" ? t("missingEmpty") : t("empty")}</EmptyRow>
+        <EmptyRow>{view === "needsReview" ? t("missingEmpty") : t("empty")}</EmptyRow>
       ) : (
         <div className="flex flex-col gap-5">
           {view === "story" ? (
@@ -716,11 +876,20 @@ export function MomentFeed() {
               onOpen={openGalleryLightbox}
             />
           ) : view === "grid" ? (
-            <CompactPhotoGrid moments={moments} onOpen={openGalleryLightbox} />
+            <CompactPhotoGrid
+              moments={moments}
+              selectable={selectMode}
+              selectedIds={selectedMomentIds}
+              onToggleSelect={toggleMomentSelection}
+              onOpen={openGalleryLightbox}
+            />
           ) : (
             <MissingMetaGrid
               moments={moments}
               currentUserId={currentUserId}
+              selectable={selectMode}
+              selectedIds={selectedMomentIds}
+              onToggleSelect={toggleMomentSelection}
               onOpen={openGalleryLightbox}
               onEdit={handleEditMoment}
               onDelete={handleDeleteMoment}
@@ -733,6 +902,70 @@ export function MomentFeed() {
             onLoad={() => void listQuery.fetchNextPage()}
           />
         </div>
+      )}
+
+      {selectMode && (view === "needsReview" || view === "grid") && (
+        <BulkMetaActionBar
+          selectedCount={selectedMomentIds.size}
+          firstPreviewMoment={
+            moments.find((m) => selectedMomentIds.has(m.id) && m.takenAt !== null) ?? null
+          }
+          timeZone={userTimeZone}
+          initialCenter={me}
+          pending={
+            bulkUpdateMutation.isPending || bulkShiftMutation.isPending || verifyMutation.isPending
+          }
+          onClearSelection={clearBulkSelection}
+          onBulkUpdateDate={async ({ takenAt, takenAtPrecision }) => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await bulkUpdateMutation.mutateAsync({
+                ids,
+                takenAt,
+                takenAtPrecision,
+              });
+              updated += res.updated;
+            }
+            toast(t("bulkUpdatedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+          onBulkUpdatePlace={async ({ lat, lng, placeName }) => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await bulkUpdateMutation.mutateAsync({
+                ids,
+                lat,
+                lng,
+                placeName,
+              });
+              updated += res.updated;
+            }
+            toast(t("bulkUpdatedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+          onBulkShiftTime={async (offsetMinutes) => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await bulkShiftMutation.mutateAsync({ ids, offsetMinutes });
+              updated += res.updated;
+            }
+            toast(t("bulkShiftedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+          onBulkVerify={async () => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await verifyMutation.mutateAsync({ ids });
+              updated += res.updated;
+            }
+            toast(t("bulkVerifiedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+        />
       )}
 
       <MediaLightbox
@@ -751,6 +984,9 @@ export function MomentFeed() {
           }
         }}
         onDelete={(item) => deleteMutation.mutate({ id: item.id })}
+        onFlag={(item, fields) => {
+          flagMutation.mutate({ id: item.id, fields });
+        }}
         onShowOnMap={(item) => {
           if (item.lat == null || item.lng == null) return;
           setLightboxState(null);
@@ -1686,6 +1922,16 @@ function MomentEditForm({
       onError: (err) => toast.error(err.message),
     }),
   );
+  const flagMutation = useMutation(
+    trpc.moment.flagMetadata.mutationOptions({
+      onSuccess: () => {
+        onSaved();
+        toast(t("flaggedMovedToast"));
+        onDone();
+      },
+      onError: (err) => toast.error(err.message),
+    }),
+  );
 
   return (
     <form
@@ -1713,6 +1959,47 @@ function MomentEditForm({
         });
       }}
     >
+      <div className="bg-muted/60 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
+        <span className="text-muted-foreground inline-flex items-center gap-1.5 font-medium">
+          <Flag className="size-3.5" />
+          {t("flagStripLabel")}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={flagMutation.isPending}
+            onClick={() => {
+              triggerLightHaptic();
+              flagMutation.mutate({ id: moment.id, fields: ["takenAt"] });
+            }}
+            className="bg-background hover:bg-muted touch-manipulation rounded-full px-2.5 py-1 font-medium ring-1 ring-black/8 active:scale-[0.97] dark:ring-white/12"
+          >
+            {t("flagDateBtn")}
+          </button>
+          <button
+            type="button"
+            disabled={flagMutation.isPending}
+            onClick={() => {
+              triggerLightHaptic();
+              flagMutation.mutate({ id: moment.id, fields: ["location"] });
+            }}
+            className="bg-background hover:bg-muted touch-manipulation rounded-full px-2.5 py-1 font-medium ring-1 ring-black/8 active:scale-[0.97] dark:ring-white/12"
+          >
+            {t("flagLocationBtn")}
+          </button>
+          <button
+            type="button"
+            disabled={flagMutation.isPending}
+            onClick={() => {
+              triggerLightHaptic();
+              flagMutation.mutate({ id: moment.id, fields: ["takenAt", "location"] });
+            }}
+            className="bg-background hover:bg-muted touch-manipulation rounded-full px-2.5 py-1 font-medium ring-1 ring-black/8 active:scale-[0.97] dark:ring-white/12"
+          >
+            {t("flagBothBtn")}
+          </button>
+        </div>
+      </div>
       <Input
         value={caption}
         onChange={(e) => setCaption(e.target.value)}

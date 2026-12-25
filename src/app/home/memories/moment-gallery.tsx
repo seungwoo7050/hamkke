@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
-import { Calendar, Film, MapPin, Pencil, Play, Trash2 } from "lucide-react";
+import { Calendar, Check, Film, Flag, MapPin, Pencil, Play, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { useFormat } from "@/i18n/use-format";
 import { momentYmd } from "@/lib/datetime";
-import { useReducedMotionSafe } from "@/lib/motion";
+import { triggerLightHaptic, useReducedMotionSafe } from "@/lib/motion";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useMyTimeZone } from "../space-context";
 import { clampedHeightRatio, type EditorialBlock, type StoryChapter } from "./editorial-layout";
@@ -377,10 +377,16 @@ const COMPACT_BLOCK_SIZE = 18;
 const CompactGridBlock = memo(function CompactGridBlock({
   items,
   isFirstBlock,
+  selectable,
+  selectedIds,
+  onToggleSelect,
   onOpen,
 }: {
   items: GalleryMoment[];
   isFirstBlock: boolean;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
   const t = useTranslations("moments");
@@ -398,30 +404,63 @@ const CompactGridBlock = memo(function CompactGridBlock({
       className="grid grid-cols-3 gap-1"
     >
       {visible &&
-        items.map((moment, idx) => (
-          <button
-            key={moment.id}
-            type="button"
-            onClick={() => onOpen(moment.id)}
-            aria-label={moment.caption ?? t("viewOriginal")}
-            className="bg-muted duration-fast ease-standard relative aspect-square w-full touch-manipulation overflow-hidden rounded-[6px] text-left ring-1 ring-black/8 transition-transform ring-inset active:scale-[0.98] dark:ring-white/12"
-          >
-            <ProgressivePhoto
-              moment={moment}
-              alt={moment.caption ?? t("altDefault")}
-              priority={isFirstBlock && idx < 6}
-            />
-          </button>
-        ))}
+        items.map((moment, idx) => {
+          const isSelected = Boolean(selectable && selectedIds?.has(moment.id));
+          return (
+            <button
+              key={moment.id}
+              type="button"
+              onClick={() => {
+                if (selectable && onToggleSelect) {
+                  triggerLightHaptic();
+                  onToggleSelect(moment.id);
+                } else {
+                  onOpen(moment.id);
+                }
+              }}
+              aria-label={moment.caption ?? t("viewOriginal")}
+              aria-pressed={selectable ? isSelected : undefined}
+              className={cn(
+                "bg-muted duration-fast ease-standard relative aspect-square w-full touch-manipulation overflow-hidden rounded-[6px] text-left ring-1 transition-transform ring-inset active:scale-[0.98]",
+                isSelected ? "ring-primary ring-2" : "ring-black/8 dark:ring-white/12",
+              )}
+            >
+              <ProgressivePhoto
+                moment={moment}
+                alt={moment.caption ?? t("altDefault")}
+                priority={isFirstBlock && idx < 6}
+              />
+              {selectable && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full border transition-colors",
+                    isSelected
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-white/70 bg-zinc-900/45 text-transparent",
+                  )}
+                >
+                  <Check className="size-3" />
+                </span>
+              )}
+            </button>
+          );
+        })}
     </div>
   );
 });
 
 export function CompactPhotoGrid({
   moments,
+  selectable,
+  selectedIds,
+  onToggleSelect,
   onOpen,
 }: {
   moments: GalleryMoment[];
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
   const blocks: GalleryMoment[][] = [];
@@ -436,6 +475,9 @@ export function CompactPhotoGrid({
           key={`${chunk[0]!.id}:${chunk.length}`}
           items={chunk}
           isFirstBlock={idx === 0}
+          selectable={selectable}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
           onOpen={onOpen}
         />
       ))}
@@ -446,12 +488,18 @@ export function CompactPhotoGrid({
 const MissingMetaTile = memo(function MissingMetaTile({
   moment,
   mine,
+  selectable,
+  selected,
+  onToggleSelect,
   onOpen,
   onEdit,
   onDelete,
 }: {
   moment: GalleryMoment;
   mine: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string) => void;
   onOpen: (id: string) => void;
   onEdit: (moment: GalleryMoment) => void;
   onDelete: (id: string) => void;
@@ -463,59 +511,95 @@ const MissingMetaTile = memo(function MissingMetaTile({
   const ratio = clampedHeightRatio(moment);
   const missingDate = moment.takenAt === null;
   const missingLocation = moment.lat === null || moment.lng === null;
+  const isSuspect = moment.metaStatus === "suspect";
 
   return (
-    <figure className="bg-muted overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset dark:ring-white/10">
+    <figure
+      className={cn(
+        "bg-muted overflow-hidden rounded-xl ring-1 ring-inset",
+        selected ? "ring-primary ring-2" : "ring-black/8 dark:ring-white/10",
+      )}
+    >
       <div className="relative">
         <button
           type="button"
-          onClick={() => onOpen(moment.id)}
+          onClick={() => {
+            if (selectable && onToggleSelect) {
+              triggerLightHaptic();
+              onToggleSelect(moment.id);
+            } else {
+              onOpen(moment.id);
+            }
+          }}
           aria-label={moment.caption ?? t("viewOriginal")}
-          className="relative block w-full overflow-hidden text-left"
+          aria-pressed={selectable ? Boolean(selected) : undefined}
+          className="relative block w-full touch-manipulation overflow-hidden text-left active:scale-[0.98]"
           style={{ aspectRatio: `1 / ${ratio}` }}
         >
           <ProgressivePhoto moment={moment} alt={moment.caption ?? t("altDefault")} />
         </button>
 
-        <button
-          type="button"
-          onClick={() => onEdit(moment)}
-          aria-label={t("editMeta")}
-          className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-900/70 px-2 py-1 text-[11px] font-medium text-zinc-50 backdrop-blur-sm"
-        >
-          {missingDate && <Calendar className="size-3" />}
-          {missingLocation && <MapPin className="size-3" />}
-          <span>{t("addInfo")}</span>
-        </button>
-
-        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-          <Button
+        {selectable ? (
+          <button
             type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="bg-background/85"
-            aria-label={t("editMeta")}
-            onClick={() => onEdit(moment)}
+            onClick={() => {
+              triggerLightHaptic();
+              onToggleSelect?.(moment.id);
+            }}
+            aria-label={t("selectItem")}
+            className={cn(
+              "absolute top-1.5 left-1.5 grid size-6 touch-manipulation place-items-center rounded-full border backdrop-blur-sm transition-colors active:scale-[0.97]",
+              selected
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-white/75 bg-zinc-900/50 text-transparent",
+            )}
           >
-            <Pencil className="size-3.5" />
-          </Button>
-          {mine && (
+            <Check className="size-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onEdit(moment)}
+            aria-label={t("editMeta")}
+            className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-900/70 px-2 py-1 text-[11px] font-medium text-zinc-50 backdrop-blur-sm"
+          >
+            {isSuspect && <Flag className="text-glow size-3" />}
+            {missingDate && <Calendar className="size-3" />}
+            {missingLocation && <MapPin className="size-3" />}
+            <span>{isSuspect ? t("suspectBadge") : t("addInfo")}</span>
+          </button>
+        )}
+
+        {!selectable && (
+          <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className="bg-background/85"
-              aria-label={t("delete")}
-              onClick={() => setConfirmOpen(true)}
+              aria-label={t("editMeta")}
+              onClick={() => onEdit(moment)}
             >
-              <Trash2 className="size-3.5" />
+              <Pencil className="size-3.5" />
             </Button>
-          )}
-        </div>
+            {mine && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="bg-background/85"
+                aria-label={t("delete")}
+                onClick={() => setConfirmOpen(true)}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="bg-background/95 flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
-        <span className="text-muted-foreground truncate">
+        <span className="text-muted-foreground truncate tabular-nums">
           {moment.takenAt
             ? fmt.ymd(momentYmd(moment.takenAt, moment.takenAtPrecision ?? "exact", timeZone), {
                 year: true,
@@ -563,12 +647,18 @@ const MissingMetaTile = memo(function MissingMetaTile({
 export function MissingMetaGrid({
   moments,
   currentUserId,
+  selectable,
+  selectedIds,
+  onToggleSelect,
   onOpen,
   onEdit,
   onDelete,
 }: {
   moments: GalleryMoment[];
   currentUserId: string;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (id: string) => void;
   onOpen: (id: string) => void;
   onEdit: (moment: GalleryMoment) => void;
   onDelete: (id: string) => void;
@@ -580,6 +670,9 @@ export function MissingMetaGrid({
           key={m.id}
           moment={m}
           mine={m.uploaderId === currentUserId}
+          selectable={selectable}
+          selected={Boolean(selectedIds?.has(m.id))}
+          onToggleSelect={onToggleSelect}
           onOpen={onOpen}
           onEdit={onEdit}
           onDelete={onDelete}

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Download,
   Film,
+  Flag,
   MapPin,
   Pencil,
   Trash2,
@@ -21,7 +22,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
 import { momentYmd, type MomentDatePrecision } from "@/lib/datetime";
-import { SPRING_GENTLE, useReducedMotionSafe } from "@/lib/motion";
+import { SPRING_GENTLE, triggerLightHaptic, useReducedMotionSafe } from "@/lib/motion";
 
 export type LightboxItem = {
   id: string;
@@ -51,6 +52,7 @@ export function MediaLightbox({
   onEdit,
   onDelete,
   onShowOnMap,
+  onFlag,
   timeZone = "Asia/Seoul",
 }: {
   items: LightboxItem[];
@@ -60,6 +62,7 @@ export function MediaLightbox({
   onEdit?: (item: LightboxItem) => void;
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
+  onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
   timeZone?: string;
 }) {
   const t = useTranslations("lightbox");
@@ -102,6 +105,7 @@ export function MediaLightbox({
             onEdit={onEdit}
             onDelete={onDelete}
             onShowOnMap={onShowOnMap}
+            onFlag={onFlag}
             timeZone={timeZone}
           />
         )}
@@ -122,6 +126,7 @@ function LightboxContent({
   onEdit,
   onDelete,
   onShowOnMap,
+  onFlag,
   timeZone,
 }: {
   items: LightboxItem[];
@@ -132,6 +137,7 @@ function LightboxContent({
   onEdit?: (item: LightboxItem) => void;
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
+  onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
   timeZone: string;
 }) {
   const t = useTranslations("lightbox");
@@ -142,6 +148,7 @@ function LightboxContent({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [chromeVisible, setChromeVisible] = useState(true);
   const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [flagMenuOpen, setFlagMenuOpen] = useState(false);
 
   const touchRef = useRef<{
     startX: number;
@@ -281,6 +288,22 @@ function LightboxContent({
                 <MapPin className="size-4" />
               </Button>
             )}
+            {current.canEdit && onFlag && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("reportWrongMeta")}
+                aria-expanded={flagMenuOpen}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={() => {
+                  triggerLightHaptic();
+                  setFlagMenuOpen((v) => !v);
+                }}
+              >
+                <Flag className="size-4" />
+              </Button>
+            )}
             {current.canEdit && onEdit && (
               <Button
                 type="button"
@@ -318,6 +341,45 @@ function LightboxContent({
             )}
           </div>
         </header>
+
+        {flagMenuOpen && current.canEdit && onFlag && chromeVisible && (
+          <div className="relative z-20 mx-auto mb-1 flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-3 py-1.5 text-xs text-zinc-100 ring-1 ring-white/15 backdrop-blur-md">
+            <span className="text-zinc-300">{t("reportWrongMetaPrompt")}</span>
+            <button
+              type="button"
+              onClick={() => {
+                triggerLightHaptic();
+                onFlag(current, ["takenAt"]);
+                setFlagMenuOpen(false);
+              }}
+              className="touch-manipulation rounded-full bg-zinc-700 px-2.5 py-1 font-medium hover:bg-zinc-600 active:scale-[0.97]"
+            >
+              {t("reportDate")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerLightHaptic();
+                onFlag(current, ["location"]);
+                setFlagMenuOpen(false);
+              }}
+              className="touch-manipulation rounded-full bg-zinc-700 px-2.5 py-1 font-medium hover:bg-zinc-600 active:scale-[0.97]"
+            >
+              {t("reportLocation")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerLightHaptic();
+                onFlag(current, ["takenAt", "location"]);
+                setFlagMenuOpen(false);
+              }}
+              className="bg-primary text-primary-foreground touch-manipulation rounded-full px-2.5 py-1 font-semibold active:scale-[0.97]"
+            >
+              {t("reportBoth")}
+            </button>
+          </div>
+        )}
 
         {/* 중앙 원본 미디어 영역 (핀치·더블탭 줌 + 스와이프 + 드래그 닫기) */}
         <div
