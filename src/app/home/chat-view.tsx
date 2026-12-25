@@ -2,23 +2,27 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import type { inferRouterOutputs } from "@trpc/server";
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Heart,
   ImagePlus,
   Loader2,
   Mic,
   Play,
   Plus,
+  Reply,
   RotateCcw,
+  SmilePlus,
   Trash2,
   X,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { cn } from "cn";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -35,8 +39,20 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useFormat } from "@/i18n/use-format";
 import { groupPositions } from "@/lib/chat-grouping";
+import {
+  applyOptimisticReaction,
+  CHAT_REACTION_EMOJIS,
+  groupReactionsByEmoji,
+  type ChatMessageReaction,
+  type ChatReactionEmoji,
+} from "@/lib/chat-reactions";
 import { daysBetween, todayIn } from "@/lib/datetime";
-import { SPRING_SNAPPY, useReducedMotionSafe } from "@/lib/motion";
+import {
+  SPRING_BOUNCY,
+  SPRING_SNAPPY,
+  triggerLightHaptic,
+  useReducedMotionSafe,
+} from "@/lib/motion";
 import { useNow } from "@/lib/use-now";
 import { computeFileSha256, putToPresignedUrl, validateMediaFile } from "@/lib/upload-client";
 import { runUploadQueue } from "@/lib/upload-queue";
@@ -112,7 +128,73 @@ function normalizeBroadcastMessage(payload: ChatMessage): ChatMessage {
     ...payload,
     createdAt: new Date(payload.createdAt),
     readAt: payload.readAt ? new Date(payload.readAt) : null,
+    reactions: payload.reactions ?? [],
+    replyTo: payload.replyTo ?? null,
   };
+}
+
+const SWIPE_MAX_PX = 56;
+const SWIPE_TRIGGER_PX = 36;
+
+function SwipeableMessageWrapper({
+  onReply,
+  children,
+}: {
+  onReply: () => void;
+  children: React.ReactNode;
+}) {
+  const reduced = useReducedMotionSafe();
+  const [offsetX, setOffsetX] = useState(0);
+  const startRef = useRef<{ x: number; y: number; locked: boolean; ticked: boolean } | null>(null);
+
+  return (
+    <motion.div
+      animate={{ x: offsetX }}
+      transition={offsetX === 0 ? (reduced ? { duration: 0.08 } : SPRING_SNAPPY) : { duration: 0 }}
+      className="relative flex w-full flex-col"
+      onTouchStart={(e) => {
+        const t0 = e.touches[0];
+        if (!t0) return;
+        startRef.current = { x: t0.clientX, y: t0.clientY, locked: false, ticked: false };
+      }}
+      onTouchMove={(e) => {
+        const s = startRef.current;
+        const t0 = e.touches[0];
+        if (!s || !t0) return;
+        const dx = t0.clientX - s.x;
+        const dy = t0.clientY - s.y;
+        if (!s.locked) {
+          if (Math.abs(dy) > 10 && Math.abs(dy) * 1.4 >= Math.abs(dx)) {
+            startRef.current = null;
+            setOffsetX(0);
+            return;
+          }
+          if (dx > 12) s.locked = true;
+          else return;
+        }
+        const damped = Math.min(SWIPE_MAX_PX, Math.max(0, dx * 0.65));
+        if (damped >= SWIPE_TRIGGER_PX && !s.ticked) {
+          s.ticked = true;
+          triggerLightHaptic(8);
+        }
+        setOffsetX(damped);
+      }}
+      onTouchEnd={() => {
+        const s = startRef.current;
+        startRef.current = null;
+        if (s?.locked && offsetX >= SWIPE_TRIGGER_PX) {
+          onReply();
+        }
+        setOffsetX(0);
+      }}
+      onTouchCancel={() => {
+        startRef.current = null;
+        setOffsetX(0);
+      }}
+    >
+      {children}
+    </motion.div>
+  );
 }
 
 function formatDuration(sec: number) {
@@ -125,6 +207,7 @@ export function ChatView() {
   const trpc = useTRPC();
   const trpcClient = useTRPCClient();
   const queryClient = useQueryClient();
+  const router = useRouter();
   const { currentUserId } = useSpace();
   const { connected: realtimeConnected } = useSpaceRealtime();
   const { sendTyping, listenTyping } = useTypingChannel();
@@ -190,6 +273,10 @@ export function ChatView() {
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [heartPopId, setHeartPopId] = useState<string | null>(null);
+  const [savingToMemoriesId, setSavingToMemoriesId] = useState<string | null>(null);
   const [animatedMessageIds, setAnimatedMessageIds] = useState<Set<string>>(() => new Set());
   const [deletingMessage, setDeletingMessage] = useState<{ id: string; isMedia: boolean } | null>(
     null,
@@ -204,6 +291,9 @@ export function ChatView() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heartPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingLimitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordingTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -286,6 +376,22 @@ export function ChatView() {
     void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
   });
 
+  useSpaceBroadcast<{ messageId: string; reactions: ChatMessageReaction[] }>(
+    "message-reaction",
+    ({ messageId, reactions }) => {
+      queryClient.setQueryData(chatQueryOptions.queryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          pages: old.pages.map((page) => ({
+            ...page,
+            messages: page.messages.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
+          })),
+        };
+      });
+    },
+  );
+
   useSpaceBroadcast<Touch>("touch", (touch) => {
     setLiveTouches((prev) => [...prev, { ...touch, createdAt: new Date(touch.createdAt) }]);
   });
@@ -319,9 +425,31 @@ export function ChatView() {
       if (typingClearTimer.current) clearTimeout(typingClearTimer.current);
       if (recordingLimitTimer.current) clearTimeout(recordingLimitTimer.current);
       if (recordingTickRef.current) clearInterval(recordingTickRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (heartPopTimerRef.current) clearTimeout(heartPopTimerRef.current);
     },
     [],
   );
+
+  useEffect(() => {
+    if (!activeMessageId) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-chat-action-pill='1']")) return;
+      if (target?.closest(`[data-chat-msg-id='${activeMessageId}']`)) return;
+      setActiveMessageId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveMessageId(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [activeMessageId]);
 
   const timeline = useMemo(() => {
     const touches = new Map<string, Touch>();
@@ -455,6 +583,7 @@ export function ChatView() {
         setAnimatedMessageIds((prev) => new Set(prev).add(message.id));
         upsertCachedMessages([message]);
         setDraft("");
+        setReplyingTo(null);
         if (textareaRef.current) {
           textareaRef.current.style.height = "auto";
           textareaRef.current.style.overflowY = "hidden";
@@ -471,6 +600,71 @@ export function ChatView() {
       // 보내기 횟수 한도에 걸리면 남은 시간을 안내한다(입력한 글은 그대로 남는다).
       onError: (err) => {
         if (err.data?.code === "TOO_MANY_REQUESTS") toast.error(err.message);
+      },
+    }),
+  );
+
+  const toggleReactionMutation = useMutation(
+    trpc.chat.toggleReaction.mutationOptions({
+      onMutate: async ({ messageId, emoji }) => {
+        await queryClient.cancelQueries({ queryKey: chatQueryOptions.queryKey });
+        const previous = queryClient.getQueryData(chatQueryOptions.queryKey);
+        queryClient.setQueryData(chatQueryOptions.queryKey, (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              messages: page.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      reactions: applyOptimisticReaction(m.reactions ?? [], currentUserId, emoji),
+                    }
+                  : m,
+              ),
+            })),
+          };
+        });
+        return { previous };
+      },
+      onError: (_err, _vars, ctx) => {
+        if (ctx?.previous) {
+          queryClient.setQueryData(chatQueryOptions.queryKey, ctx.previous);
+        }
+        toast.error(t("reactionFailed"));
+      },
+      onSuccess: (res) => {
+        queryClient.setQueryData(chatQueryOptions.queryKey, (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              messages: page.messages.map((m) =>
+                m.id === res.messageId ? { ...m, reactions: res.reactions } : m,
+              ),
+            })),
+          };
+        });
+      },
+    }),
+  );
+
+  const promoteToMomentMutation = useMutation(
+    trpc.chat.promoteToMoment.mutationOptions({
+      onSuccess: (res) => {
+        void queryClient.invalidateQueries(trpc.moment.pathFilter());
+        void queryClient.invalidateQueries(trpc.billing.usage.queryFilter());
+        toast(res.alreadyExists ? t("alreadyInMemoriesToast") : t("savedToMemoriesToast"), {
+          action: {
+            label: t("viewMemoriesAction"),
+            onClick: () => router.push(`/home/memories?tab=past&moment=${res.momentId}`),
+          },
+        });
+      },
+      onError: (err) => {
+        toast.error(err.message || t("saveToMemoriesFailed"));
       },
     }),
   );
@@ -895,7 +1089,54 @@ export function ChatView() {
   function submitDraft() {
     const trimmed = draft.trim();
     if (!trimmed || sendMutation.isPending) return;
-    sendMutation.mutate({ content: trimmed });
+    sendMutation.mutate({ content: trimmed, replyToId: replyingTo?.id });
+  }
+
+  function handleToggleReaction(messageId: string, emoji: ChatReactionEmoji) {
+    triggerLightHaptic(8);
+    setActiveMessageId(null);
+    toggleReactionMutation.mutate({ messageId, emoji });
+  }
+
+  function handleDoubleTapHeart(messageId: string) {
+    triggerLightHaptic(10);
+    setActiveMessageId(null);
+    setHeartPopId(messageId);
+    if (heartPopTimerRef.current) clearTimeout(heartPopTimerRef.current);
+    heartPopTimerRef.current = setTimeout(() => setHeartPopId(null), 650);
+    toggleReactionMutation.mutate({ messageId, emoji: "❤️" });
+  }
+
+  function handlePromoteToMemories(messageId: string) {
+    if (promoteToMomentMutation.isPending) return;
+    triggerLightHaptic();
+    setActiveMessageId(null);
+    setSavingToMemoriesId(messageId);
+    promoteToMomentMutation.mutate({ messageId }, { onSettled: () => setSavingToMemoriesId(null) });
+  }
+
+  function scrollToMessage(targetId: string) {
+    const el = document.getElementById(`chat-msg-${targetId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    setHighlightedMessageId(targetId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 900);
+  }
+
+  function startLongPress(messageId: string) {
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      triggerLightHaptic(10);
+      setActiveMessageId(messageId);
+    }, 450);
+  }
+
+  function cancelLongPress() {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
   }
 
   function handleTextareaKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -1004,126 +1245,354 @@ export function ChatView() {
                   }
                 : {};
 
+              const groupedReactions = groupReactionsByEmoji(
+                message.reactions ?? [],
+                currentUserId,
+              );
+              const pillOpen = activeMessageId === message.id;
+
               return (
                 <div key={message.id} className="contents">
                   {divider}
                   <RowWrapper
                     {...rowMotionProps}
+                    id={`chat-msg-${message.id}`}
+                    data-chat-msg-id={message.id}
                     className={cn(
-                      "flex flex-col gap-1",
+                      "flex flex-col gap-1 transition-[box-shadow] duration-300",
                       position.first ? "mt-3" : "mt-1",
                       isMine ? "items-end" : "items-start",
+                      highlightedMessageId === message.id &&
+                        "ring-primary/50 rounded-xl ring-2 ring-offset-2",
                     )}
                   >
-                    <div
-                      className={cn(
-                        "group flex max-w-[85%] items-end gap-1.5",
-                        isMine && "flex-row-reverse",
-                      )}
+                    <SwipeableMessageWrapper
+                      onReply={() => {
+                        setReplyingTo(message);
+                        textareaRef.current?.focus();
+                      }}
                     >
-                      {message.type === "image" ? (
-                        <button
-                          type="button"
-                          aria-label={t("viewPhoto")}
-                          onClick={() => openMedia(message.id)}
-                          className={cn(
-                            "bg-muted relative max-h-72 max-w-60 overflow-hidden rounded-lg text-left after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
-                            corners,
-                          )}
-                        >
-                          <Image
-                            src={message.content}
-                            alt={t("photoAlt")}
-                            width={240}
-                            height={240}
-                            unoptimized
-                            className="max-h-72 w-auto object-cover"
-                          />
-                        </button>
-                      ) : message.type === "video" ? (
-                        <button
-                          type="button"
-                          aria-label={t("viewVideo")}
-                          onClick={() => openMedia(message.id)}
-                          className={cn(
-                            "relative flex max-h-72 max-w-60 items-center justify-center overflow-hidden rounded-lg bg-zinc-900 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
-                            corners,
-                          )}
-                        >
-                          <video
-                            src={message.content}
-                            aria-label={t("videoLabel")}
-                            muted
-                            playsInline
-                            preload="metadata"
-                            className="pointer-events-none max-h-72 w-auto object-contain"
-                          />
-                          <span
-                            aria-hidden
-                            className="absolute grid size-11 place-items-center rounded-full bg-zinc-900/65 text-zinc-50"
-                          >
-                            <Play className="ml-0.5 size-5 fill-current" />
-                          </span>
-                        </button>
-                      ) : message.type === "voice" ? (
-                        <div
-                          onClick={() =>
-                            isMine &&
-                            setActiveMessageId((prev) => (prev === message.id ? null : message.id))
-                          }
-                        >
-                          <VoiceMessage src={message.content} mine={isMine} className={corners} />
-                        </div>
-                      ) : (
-                        <div
-                          onClick={() =>
-                            isMine &&
-                            setActiveMessageId((prev) => (prev === message.id ? null : message.id))
-                          }
-                          className={cn(
-                            "rounded-lg px-3 py-2",
-                            corners,
-                            isMine
-                              ? "bg-primary text-primary-foreground cursor-pointer"
-                              : "bg-muted text-foreground",
-                          )}
-                        >
-                          <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
-                            {message.content}
-                          </p>
-                        </div>
-                      )}
                       <div
                         className={cn(
-                          "flex shrink-0 items-center gap-1",
-                          isMine && "flex-row-reverse",
+                          "group relative flex max-w-[85%] items-end gap-1.5",
+                          isMine ? "flex-row-reverse self-end" : "self-start",
                         )}
+                        onDoubleClick={() => handleDoubleTapHeart(message.id)}
+                        onTouchStart={() => startLongPress(message.id)}
+                        onTouchMove={cancelLongPress}
+                        onTouchEnd={cancelLongPress}
+                        onTouchCancel={cancelLongPress}
                       >
-                        {time}
-                        {isMine && (
+                        <div className="relative flex flex-col">
+                          {message.type === "image" ? (
+                            <button
+                              type="button"
+                              aria-label={t("viewPhoto")}
+                              onClick={() => openMedia(message.id)}
+                              className={cn(
+                                "bg-muted relative max-h-72 max-w-60 overflow-hidden rounded-lg text-left after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
+                                corners,
+                              )}
+                            >
+                              {message.replyTo && (
+                                <div
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    scrollToMessage(message.replyTo!.id);
+                                  }}
+                                  className="m-1.5 flex items-center gap-1.5 rounded-md border-l-2 border-current/40 bg-black/5 px-2 py-1 text-xs dark:bg-white/10"
+                                >
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {message.replyTo.previewText ??
+                                      (message.replyTo.type === "image"
+                                        ? t("replyPhoto")
+                                        : message.replyTo.type === "video"
+                                          ? t("replyVideo")
+                                          : t("replyVoice"))}
+                                  </span>
+                                </div>
+                              )}
+                              <Image
+                                src={message.content}
+                                alt={t("photoAlt")}
+                                width={240}
+                                height={240}
+                                unoptimized
+                                className="max-h-72 w-auto object-cover"
+                              />
+                            </button>
+                          ) : message.type === "video" ? (
+                            <button
+                              type="button"
+                              aria-label={t("viewVideo")}
+                              onClick={() => openMedia(message.id)}
+                              className={cn(
+                                "relative flex max-h-72 max-w-60 items-center justify-center overflow-hidden rounded-lg bg-zinc-900 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/8 after:ring-inset dark:after:ring-white/12",
+                                corners,
+                              )}
+                            >
+                              <video
+                                src={message.content}
+                                aria-label={t("videoLabel")}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                className="pointer-events-none max-h-72 w-auto object-contain"
+                              />
+                              <span
+                                aria-hidden
+                                className="absolute grid size-11 place-items-center rounded-full bg-zinc-900/65 text-zinc-50"
+                              >
+                                <Play className="ml-0.5 size-5 fill-current" />
+                              </span>
+                            </button>
+                          ) : message.type === "voice" ? (
+                            <div
+                              onClick={() =>
+                                setActiveMessageId((prev) =>
+                                  prev === message.id ? null : message.id,
+                                )
+                              }
+                            >
+                              <VoiceMessage
+                                src={message.content}
+                                mine={isMine}
+                                className={corners}
+                              />
+                            </div>
+                          ) : (
+                            <div
+                              onClick={() =>
+                                setActiveMessageId((prev) =>
+                                  prev === message.id ? null : message.id,
+                                )
+                              }
+                              className={cn(
+                                "cursor-pointer rounded-lg px-3 py-2",
+                                corners,
+                                isMine
+                                  ? "bg-primary text-primary-foreground"
+                                  : "bg-muted text-foreground",
+                              )}
+                            >
+                              {message.replyTo && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    scrollToMessage(message.replyTo!.id);
+                                  }}
+                                  className="mb-1.5 flex w-full items-center gap-1.5 rounded-md border-l-2 border-current/40 bg-black/5 px-2 py-1 text-left text-xs dark:bg-white/10"
+                                >
+                                  {message.replyTo.previewThumbUrl && (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={message.replyTo.previewThumbUrl}
+                                      alt=""
+                                      className="size-6 shrink-0 rounded object-cover"
+                                    />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate">
+                                    <span className="font-semibold">
+                                      {message.replyTo.senderId === currentUserId
+                                        ? tc("me")
+                                        : partnerName}
+                                      {": "}
+                                    </span>
+                                    <span className="opacity-85">
+                                      {message.replyTo.previewText ??
+                                        (message.replyTo.type === "image"
+                                          ? t("replyPhoto")
+                                          : message.replyTo.type === "video"
+                                            ? t("replyVideo")
+                                            : t("replyVoice"))}
+                                    </span>
+                                  </span>
+                                </button>
+                              )}
+                              <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
+                                {message.content}
+                              </p>
+                            </div>
+                          )}
+
+                          {/* 더블탭 하트 팝 */}
+                          <AnimatePresence>
+                            {heartPopId === message.id && !reduced && (
+                              <motion.span
+                                aria-hidden
+                                initial={{ opacity: 0, scale: 0.4 }}
+                                animate={{ opacity: 1, scale: 1.15 }}
+                                exit={{ opacity: 0, scale: 1.4, y: -12 }}
+                                transition={SPRING_BOUNCY}
+                                className="pointer-events-none absolute inset-0 z-20 grid place-items-center text-2xl drop-shadow"
+                              >
+                                ❤️
+                              </motion.span>
+                            )}
+                          </AnimatePresence>
+
+                          {/* 리액션 칩 */}
+                          {groupedReactions.length > 0 && (
+                            <div
+                              className={cn(
+                                "z-10 -mt-2 flex flex-wrap items-center gap-1",
+                                isMine ? "justify-end pr-1" : "justify-start pl-1",
+                              )}
+                            >
+                              <AnimatePresence initial={false}>
+                                {groupedReactions.map((r) => (
+                                  <motion.button
+                                    key={r.emoji}
+                                    type="button"
+                                    initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                                    animate={{ opacity: 1, scale: 1 }}
+                                    exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                                    transition={SPRING_BOUNCY}
+                                    aria-label={t("reactWith", { emoji: r.emoji })}
+                                    onClick={() =>
+                                      handleToggleReaction(message.id, r.emoji as ChatReactionEmoji)
+                                    }
+                                    className={cn(
+                                      "inline-flex touch-manipulation items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs shadow-sm ring-1 transition-transform active:scale-[0.95]",
+                                      r.reactedByMe
+                                        ? "bg-background ring-primary/60 text-foreground font-semibold"
+                                        : "bg-background/95 ring-border text-muted-foreground",
+                                    )}
+                                  >
+                                    <span>{r.emoji}</span>
+                                    {r.count > 1 && (
+                                      <span className="text-[10px] tabular-nums">{r.count}</span>
+                                    )}
+                                  </motion.button>
+                                ))}
+                              </AnimatePresence>
+                            </div>
+                          )}
+
+                          {/* 플로팅 리액션·액션 필 */}
+                          <AnimatePresence>
+                            {pillOpen && (
+                              <motion.div
+                                data-chat-action-pill="1"
+                                initial={
+                                  reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.94 }
+                                }
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.94 }}
+                                transition={SPRING_SNAPPY}
+                                className={cn(
+                                  "bg-background/94 border-border/80 absolute bottom-full z-30 mb-1.5 flex items-center gap-0.5 rounded-2xl border p-1 shadow-[0_12px_28px_rgba(24,24,27,0.18),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+                                  isMine ? "right-0" : "left-0",
+                                )}
+                              >
+                                {CHAT_REACTION_EMOJIS.map((emoji) => {
+                                  const reacted = (message.reactions ?? []).some(
+                                    (r) => r.userId === currentUserId && r.emoji === emoji,
+                                  );
+                                  return (
+                                    <button
+                                      key={emoji}
+                                      type="button"
+                                      aria-label={t("reactWith", { emoji })}
+                                      onClick={() => handleToggleReaction(message.id, emoji)}
+                                      className={cn(
+                                        "grid size-8 touch-manipulation place-items-center rounded-[10px] text-base transition-transform active:scale-[0.92]",
+                                        reacted
+                                          ? "bg-muted ring-primary/40 ring-1"
+                                          : "hover:bg-muted/70",
+                                      )}
+                                    >
+                                      {emoji}
+                                    </button>
+                                  );
+                                })}
+
+                                <span aria-hidden className="bg-border/70 mx-0.5 h-5 w-px" />
+
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t("replyAction")}
+                                  onClick={() => {
+                                    setReplyingTo(message);
+                                    setActiveMessageId(null);
+                                    textareaRef.current?.focus();
+                                  }}
+                                >
+                                  <Reply className="size-3.5" />
+                                </Button>
+
+                                {(message.type === "image" || message.type === "video") && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={t("saveToMemories")}
+                                    disabled={savingToMemoriesId === message.id}
+                                    onClick={() => handlePromoteToMemories(message.id)}
+                                  >
+                                    {savingToMemoriesId === message.id ? (
+                                      <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                      <BookmarkPlus className="size-3.5" />
+                                    )}
+                                  </Button>
+                                )}
+
+                                {isMine && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={t("deleteMessage")}
+                                    className="text-muted-foreground hover:text-destructive"
+                                    onClick={() => {
+                                      setActiveMessageId(null);
+                                      setDeletingMessage({
+                                        id: message.id,
+                                        isMedia: message.type !== "text",
+                                      });
+                                    }}
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </Button>
+                                )}
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+
+                        <div
+                          className={cn(
+                            "flex shrink-0 items-center gap-1",
+                            isMine && "flex-row-reverse",
+                          )}
+                        >
+                          {time}
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon-xs"
-                            aria-label={t("deleteMessage")}
+                            aria-label={t("messageActions")}
                             onClick={() =>
-                              setDeletingMessage({
-                                id: message.id,
-                                isMedia: message.type !== "text",
-                              })
+                              setActiveMessageId((prev) =>
+                                prev === message.id ? null : message.id,
+                              )
                             }
                             className={cn(
-                              "text-muted-foreground hover:text-destructive duration-fast ease-standard transition-opacity",
-                              activeMessageId === message.id
+                              "text-muted-foreground hover:text-foreground duration-fast ease-standard transition-opacity",
+                              pillOpen
                                 ? "opacity-100"
                                 : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
                             )}
                           >
-                            <Trash2 className="size-3.5" />
+                            <SmilePlus className="size-3.5" />
                           </Button>
-                        )}
+                        </div>
                       </div>
-                    </div>
+                    </SwipeableMessageWrapper>
                     {isMine && message.id === lastReadMineId && (
                       <span className="text-muted-foreground text-xs">{t("read")}</span>
                     )}
@@ -1227,6 +1696,45 @@ export function ChatView() {
           )}
         </div>
       )}
+
+      <AnimatePresence initial={false}>
+        {replyingTo && !isRecording && (
+          <motion.div
+            key="reply-bar"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+            transition={SPRING_SNAPPY}
+            className="border-border bg-muted/60 flex items-center justify-between gap-2 border-t px-3.5 py-2 text-xs"
+          >
+            <div className="border-primary min-w-0 flex-1 border-l-2 pl-2">
+              <p className="text-foreground font-semibold">
+                {t("replyingTo", {
+                  name: replyingTo.senderId === currentUserId ? tc("me") : partnerName,
+                })}
+              </p>
+              <p className="text-muted-foreground truncate">
+                {replyingTo.type === "text"
+                  ? replyingTo.content
+                  : replyingTo.type === "image"
+                    ? t("replyPhoto")
+                    : replyingTo.type === "video"
+                      ? t("replyVideo")
+                      : t("replyVoice")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("cancelReply")}
+              onClick={() => setReplyingTo(null)}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {isRecording ? (
         <div className="border-border flex items-center gap-2 border-t px-3 py-2.5">
@@ -1361,6 +1869,8 @@ export function ChatView() {
         onIndexChange={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
         onDelete={(item) => setDeletingMessage({ id: item.id, isMedia: true })}
+        onSaveToMemories={(item) => handlePromoteToMemories(item.id)}
+        savingToMemoriesId={savingToMemoriesId}
       />
 
       <Dialog

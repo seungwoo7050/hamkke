@@ -262,7 +262,21 @@
     "batchOverflowTitle": "한 번에 최대 {max}개까지 보낼 수 있어요",
     "batchOverflowDesc": "{total}개를 선택했어요. 앞의 {max}개만 보낼까요? (나머지 {excluded}개는 제외돼요)",
     "batchOverflowReselect": "다시 선택하기",
-    "batchOverflowProceed": "앞 {max}개만 보내기"
+    "batchOverflowProceed": "앞 {max}개만 보내기",
+    "messageActions": "리액션 및 더보기",
+    "reactWith": "{emoji} 반응 남기기",
+    "replyAction": "답장",
+    "replyingTo": "{name}에게 답장",
+    "cancelReply": "답장 취소",
+    "replyPhoto": "사진",
+    "replyVideo": "영상",
+    "replyVoice": "음성 메시지",
+    "saveToMemories": "추억에 담기",
+    "savedToMemoriesToast": "추억에 담았어요",
+    "alreadyInMemoriesToast": "이미 추억에 있어요",
+    "saveToMemoriesFailed": "추억에 담지 못했어요",
+    "viewMemoriesAction": "보기",
+    "reactionFailed": "반응을 남기지 못했어요"
   },
   "memories": {
     "title": "기억",
@@ -900,7 +914,8 @@
     "reportWrongMetaPrompt": "잘못된 항목:",
     "reportDate": "날짜",
     "reportLocation": "위치",
-    "reportBoth": "둘 다"
+    "reportBoth": "둘 다",
+    "saveToMemories": "추억에 담기"
   },
   "locationPicker": {
     "tapHint": "장소를 검색하거나 지도를 눌러 고르세요",

@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  BookmarkPlus,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Download,
   Film,
   Flag,
+  Loader2,
   MapPin,
   Pencil,
   Trash2,
@@ -53,6 +55,8 @@ export function MediaLightbox({
   onDelete,
   onShowOnMap,
   onFlag,
+  onSaveToMemories,
+  savingToMemoriesId,
   timeZone = "Asia/Seoul",
 }: {
   items: LightboxItem[];
@@ -63,6 +67,8 @@ export function MediaLightbox({
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
   onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
+  onSaveToMemories?: (item: LightboxItem) => void;
+  savingToMemoriesId?: string | null;
   timeZone?: string;
 }) {
   const t = useTranslations("lightbox");
@@ -106,6 +112,8 @@ export function MediaLightbox({
             onDelete={onDelete}
             onShowOnMap={onShowOnMap}
             onFlag={onFlag}
+            onSaveToMemories={onSaveToMemories}
+            savingToMemoriesId={savingToMemoriesId}
             timeZone={timeZone}
           />
         )}
@@ -127,6 +135,8 @@ function LightboxContent({
   onDelete,
   onShowOnMap,
   onFlag,
+  onSaveToMemories,
+  savingToMemoriesId,
   timeZone,
 }: {
   items: LightboxItem[];
@@ -138,6 +148,8 @@ function LightboxContent({
   onDelete?: (item: LightboxItem) => void;
   onShowOnMap?: (item: LightboxItem) => void;
   onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
+  onSaveToMemories?: (item: LightboxItem) => void;
+  savingToMemoriesId?: string | null;
   timeZone: string;
 }) {
   const t = useTranslations("lightbox");
@@ -314,6 +326,26 @@ function LightboxContent({
                 onClick={() => onEdit(current)}
               >
                 <Pencil className="size-4" />
+              </Button>
+            )}
+            {onSaveToMemories && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("saveToMemories")}
+                disabled={savingToMemoriesId === current.id}
+                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                onClick={() => {
+                  triggerLightHaptic();
+                  onSaveToMemories(current);
+                }}
+              >
+                {savingToMemoriesId === current.id ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <BookmarkPlus className="size-4" />
+                )}
               </Button>
             )}
             <Button

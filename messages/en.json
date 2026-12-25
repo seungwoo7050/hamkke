@@ -262,7 +262,21 @@
     "batchOverflowTitle": "Up to {max} files at once",
     "batchOverflowDesc": "You selected {total} files. Send the first {max}? ({excluded} will be excluded)",
     "batchOverflowReselect": "Choose again",
-    "batchOverflowProceed": "Send first {max}"
+    "batchOverflowProceed": "Send first {max}",
+    "messageActions": "Reactions & actions",
+    "reactWith": "React with {emoji}",
+    "replyAction": "Reply",
+    "replyingTo": "Replying to {name}",
+    "cancelReply": "Cancel reply",
+    "replyPhoto": "Photo",
+    "replyVideo": "Video",
+    "replyVoice": "Voice message",
+    "saveToMemories": "Save to Memories",
+    "savedToMemoriesToast": "Saved to Memories",
+    "alreadyInMemoriesToast": "Already in Memories",
+    "saveToMemoriesFailed": "Couldn't save to Memories",
+    "viewMemoriesAction": "View",
+    "reactionFailed": "Couldn't update reaction"
   },
   "memories": {
     "title": "Memories",
@@ -900,7 +914,8 @@
     "reportWrongMetaPrompt": "Wrong info:",
     "reportDate": "Date",
     "reportLocation": "Location",
-    "reportBoth": "Both"
+    "reportBoth": "Both",
+    "saveToMemories": "Save to Memories"
   },
   "locationPicker": {
     "tapHint": "Search a place or tap the map",
