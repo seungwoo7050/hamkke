@@ -1080,5 +1080,43 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
       expect(updatedTarget.metaStatus).toBe("verified");
       expect(updatedTarget.metaFlaggedFields).toEqual([]);
     });
+
+    it("reviewOverview는 이상치 항목에 편집 가능한 moment 페이로드를 포함하고 list는 anomalyCount/totalAttentionCount를 반환한다", async () => {
+      const caller = await callerFor(userAId);
+      const anomalyMoment = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/anom-normal.jpg`,
+          caption: "시차 이상치 테스트",
+          takenAt: new Date("2099-01-01T00:00:00.000Z"),
+          lat: 37.5665,
+          lng: 126.978,
+          placeName: "서울",
+          metaStatus: "normal",
+        },
+      });
+
+      const listRes = await caller.moment.list({ filter: "all" });
+      expect(listRes.missingMetaCount).toBe(0);
+      expect(listRes.suspectMetaCount).toBe(0);
+      expect(listRes.anomalyCount).toBeGreaterThanOrEqual(1);
+      expect(listRes.quickCheckCount).toBeGreaterThanOrEqual(1);
+      expect(listRes.totalAttentionCount).toBeGreaterThanOrEqual(1);
+
+      const overview = await caller.moment.reviewOverview({ windowMinutes: 60 });
+      const hit = overview.anomalies.find((a) => a.momentId === anomalyMoment.id);
+      expect(hit).toBeDefined();
+      expect(hit?.moment).toMatchObject({
+        id: anomalyMoment.id,
+        caption: "시차 이상치 테스트",
+        metaStatus: "normal",
+        uploaderId: userAId,
+        lat: 37.5665,
+        lng: 126.978,
+        placeName: "서울",
+      });
+      expect(hit?.moment.mediaUrl).toMatch(/^https:\/\/.*\.r2\.cloudflarestorage\.com\//);
+    });
   });
 });

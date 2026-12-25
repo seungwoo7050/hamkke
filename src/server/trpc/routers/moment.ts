@@ -460,6 +460,34 @@ export const momentRouter = router({
       const unscannedMissingCountPromise = prisma.moment.count({
         where: UNSCANNED_MISSING_WHERE(ctx.space.id),
       });
+      const attentionSummaryPromise = !input.cursor
+        ? Promise.all([
+            prisma.moment.findMany({
+              where: { spaceId: ctx.space.id },
+              select: {
+                id: true,
+                uploaderId: true,
+                takenAt: true,
+                takenAtPrecision: true,
+                lat: true,
+                lng: true,
+                createdAt: true,
+                metaStatus: true,
+                metaVerifiedAt: true,
+              },
+            }),
+            prisma.flight.findMany({
+              where: { spaceId: ctx.space.id, status: { not: "cancelled" } },
+              select: {
+                travelerId: true,
+                scheduledDepartureAt: true,
+                scheduledArrivalAt: true,
+                actualDepartureAt: true,
+                actualArrivalAt: true,
+              },
+            }),
+          ])
+        : Promise.resolve(null);
 
       let rows: MomentRow[];
 
@@ -543,14 +571,51 @@ export const momentRouter = router({
         nextCursor = rows[rows.length - 1]?.id;
       }
 
-      const [moments, missingMetaCount, suspectMetaCount, needsReviewCount, unscannedMissingCount] =
-        await Promise.all([
-          withDownloadUrls(rows),
-          missingMetaCountPromise,
-          suspectMetaCountPromise,
-          needsReviewCountPromise,
-          unscannedMissingCountPromise,
-        ]);
+      const [
+        moments,
+        missingMetaCount,
+        suspectMetaCount,
+        needsReviewCount,
+        unscannedMissingCount,
+        attentionSummary,
+      ] = await Promise.all([
+        withDownloadUrls(rows),
+        missingMetaCountPromise,
+        suspectMetaCountPromise,
+        needsReviewCountPromise,
+        unscannedMissingCountPromise,
+        attentionSummaryPromise,
+      ]);
+
+      let anomalyCount = 0;
+      let quickCheckCount = suspectMetaCount;
+      let totalAttentionCount = needsReviewCount;
+
+      if (attentionSummary) {
+        const [allMoments, flightRows] = attentionSummary;
+        const anomalyMap = detectMetadataAnomalies({
+          moments: allMoments,
+          flights: flightRows.map((f) => ({
+            travelerId: f.travelerId,
+            departureAt: f.actualDepartureAt ?? f.scheduledDepartureAt,
+            arrivalAt: f.actualArrivalAt ?? f.scheduledArrivalAt,
+          })),
+        });
+        anomalyCount = anomalyMap.size;
+
+        const quickCheckIds = new Set<string>(anomalyMap.keys());
+        const attentionIds = new Set<string>(anomalyMap.keys());
+        for (const m of allMoments) {
+          if (m.metaStatus === "suspect") {
+            quickCheckIds.add(m.id);
+            attentionIds.add(m.id);
+          } else if (m.takenAt === null || m.lat === null || m.lng === null) {
+            attentionIds.add(m.id);
+          }
+        }
+        quickCheckCount = quickCheckIds.size;
+        totalAttentionCount = attentionIds.size;
+      }
 
       return {
         moments,
@@ -559,6 +624,9 @@ export const momentRouter = router({
         suspectMetaCount,
         needsReviewCount,
         unscannedMissingCount,
+        anomalyCount,
+        quickCheckCount,
+        totalAttentionCount,
       };
     }),
 
@@ -938,6 +1006,7 @@ export const momentRouter = router({
             mediaUrl: true,
             thumbUrl: true,
             mediaKind: true,
+            caption: true,
             takenAt: true,
             takenAtPrecision: true,
             lat: true,
@@ -1026,7 +1095,10 @@ export const momentRouter = router({
       const keysToSign = new Set<string>();
       for (const momentId of anomalyMap.keys()) {
         const r = rowById.get(momentId);
-        if (r) keysToSign.add(r.thumbUrl ?? r.mediaUrl);
+        if (r) {
+          keysToSign.add(r.mediaUrl);
+          if (r.thumbUrl) keysToSign.add(r.thumbUrl);
+        }
       }
       for (const s of matchedSuggestions) {
         const target = rowById.get(s.momentId);
@@ -1047,10 +1119,12 @@ export const momentRouter = router({
       const anomalies = [...anomalyMap.entries()].flatMap(([momentId, items]) => {
         const row = rowById.get(momentId);
         if (!row) return [];
+        const mediaUrl = signedMap.get(row.mediaUrl) ?? "";
+        const thumbUrl = row.thumbUrl ? (signedMap.get(row.thumbUrl) ?? null) : null;
         return [
           {
             momentId,
-            momentThumbUrl: signedMap.get(row.thumbUrl ?? row.mediaUrl) ?? "",
+            momentThumbUrl: thumbUrl ?? mediaUrl,
             momentKind: row.mediaKind,
             momentTakenAt: row.takenAt,
             momentTakenAtPrecision: row.takenAtPrecision,
@@ -1059,6 +1133,23 @@ export const momentRouter = router({
             momentPlaceName: row.placeName,
             momentUploaderId: row.uploaderId,
             items,
+            moment: {
+              id: row.id,
+              mediaUrl,
+              thumbUrl,
+              mediaKind: row.mediaKind,
+              caption: row.caption,
+              takenAt: row.takenAt,
+              takenAtPrecision: row.takenAtPrecision,
+              createdAt: row.createdAt,
+              lat: row.lat,
+              lng: row.lng,
+              placeName: row.placeName,
+              metaStatus: row.metaStatus,
+              metaFlaggedFields: row.metaFlaggedFields,
+              metaFlaggedReason: row.metaFlaggedReason,
+              uploaderId: row.uploaderId,
+            },
           },
         ];
       });

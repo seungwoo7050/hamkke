@@ -46,7 +46,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
-import { composeMomentTakenAt, momentDateInputValue, momentTimeInputValue } from "@/lib/datetime";
+import {
+  composeMomentTakenAt,
+  momentDateInputValue,
+  momentTimeInputValue,
+  momentYmd,
+} from "@/lib/datetime";
 import { computeImageVisualHashes } from "@/lib/media-fingerprint";
 import { extractMediaMetadata } from "@/lib/media-metadata";
 import {
@@ -54,6 +59,10 @@ import {
   generateImageThumbnail,
   yieldToMain,
 } from "@/lib/media-thumbnail";
+import {
+  getEditSuggestionVisibility,
+  getSuggestionDiffDescriptor,
+} from "@/lib/moment-edit-suggestion";
 import {
   DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   LOCATION_SYNC_WINDOW_OPTIONS,
@@ -255,6 +264,8 @@ export function MomentFeed() {
   const missingMetaCount = listQuery.data?.pages[0]?.missingMetaCount ?? 0;
   const suspectMetaCount = listQuery.data?.pages[0]?.suspectMetaCount ?? 0;
   const needsReviewCount = listQuery.data?.pages[0]?.needsReviewCount ?? missingMetaCount;
+  const totalReviewAttentionCount =
+    listQuery.data?.pages[0]?.totalAttentionCount ?? needsReviewCount;
   const unscannedMissingCount = listQuery.data?.pages[0]?.unscannedMissingCount ?? 0;
   const locatedCount = useMemo(
     () => moments.filter((m) => m.lat !== null && m.lng !== null).length,
@@ -695,7 +706,7 @@ export function MomentFeed() {
       )}
 
       {/* 조건부 조용한 1줄 정리 배너 */}
-      {needsReviewCount > 0 && view !== "needsReview" && view !== "map" && (
+      {totalReviewAttentionCount > 0 && view !== "needsReview" && view !== "map" && (
         <button
           type="button"
           onClick={() => setView("needsReview")}
@@ -705,7 +716,7 @@ export function MomentFeed() {
             <AlertCircle className="text-dusk-ink size-4 shrink-0" />
             <span className="truncate">
               {t("needsReviewBannerPrefix")}
-              <RollingNumber value={needsReviewCount} className="font-semibold" />
+              <RollingNumber value={totalReviewAttentionCount} className="font-semibold" />
               {t("needsReviewBannerSuffix")}
             </span>
           </span>
@@ -755,7 +766,7 @@ export function MomentFeed() {
                   applying={bulkShiftMutation.isPending}
                   onApplyFix={(a) => void handleQuickFixAnomaly(a)}
                   onEdit={(id) => {
-                    const found = moments.find((m) => m.id === id);
+                    const found = moments.find((m) => m.id === id) ?? anom.moment;
                     if (found) setEditing(found);
                   }}
                   onVerify={(id) => void verifyMutation.mutateAsync({ ids: [id] })}
@@ -937,7 +948,9 @@ export function MomentFeed() {
       ) : listQuery.isPending ? (
         <EditorialSkeleton />
       ) : moments.length === 0 ? (
-        <EmptyRow>{view === "needsReview" ? t("missingEmpty") : t("empty")}</EmptyRow>
+        view === "needsReview" && anomalies.length > 0 ? null : (
+          <EmptyRow>{view === "needsReview" ? t("missingEmpty") : t("empty")}</EmptyRow>
+        )
       ) : (
         <div className="flex flex-col gap-5">
           {view === "story" ? (
@@ -1986,6 +1999,7 @@ function MomentEditForm({
   const trpc = useTRPC();
   const t = useTranslations("moments");
   const tm = useTranslations("memories");
+  const fmt = useFormat();
   const { me } = useLocationSharing();
 
   const initialPrecision = moment.takenAtPrecision ?? "exact";
@@ -2152,40 +2166,103 @@ function MomentEditForm({
         </Button>
       )}
 
-      {suggestion &&
-        suggestion.suggestedLat !== null &&
-        suggestion.suggestedLng !== null &&
-        !point && (
+      {(() => {
+        if (!suggestion) return null;
+        const vis = getEditSuggestionVisibility(suggestion, {
+          hasPoint: Boolean(point),
+          hasTakenDate: Boolean(takenDate),
+          metaStatus: moment.metaStatus,
+        });
+        if (!vis.visible) return null;
+
+        const desc = getSuggestionDiffDescriptor(suggestion);
+        const diffLabel =
+          desc.kind === "sameMinute"
+            ? t("syncDiffSameMinute")
+            : desc.kind === "minutes"
+              ? t("syncDiffMinutes", { minutes: desc.minutes })
+              : desc.kind === "visualMatch"
+                ? t("reasonVisualMatch")
+                : desc.kind === "sameDay"
+                  ? t("editSuggestionReasonSameDay")
+                  : desc.kind === "visitSession"
+                    ? t("editSuggestionReasonVisitSession")
+                    : desc.kind === "pingInterpolated"
+                      ? t("reasonPingInterpolated")
+                      : t("editSuggestionReasonTzOffset");
+
+        const sourceLabel = suggestion.isFromPartner ? t("syncFromPartnerShort") : t("syncFromMe");
+        const titleKey =
+          vis.canSuggestLocation && vis.canSuggestDate
+            ? "syncEditChipTitleBoth"
+            : vis.canSuggestDate
+              ? "syncEditChipTitleDate"
+              : "syncEditChipTitle";
+        const applyKey =
+          vis.canSuggestLocation && vis.canSuggestDate
+            ? "syncEditApplyBoth"
+            : vis.canSuggestDate
+              ? "syncEditApplyDate"
+              : "syncEditApply";
+
+        const placePreview = vis.canSuggestLocation
+          ? suggestion.suggestedPlaceName?.trim() ||
+            `${suggestion.suggestedLat!.toFixed(4)}, ${suggestion.suggestedLng!.toFixed(4)}`
+          : null;
+        const datePrec = suggestion.suggestedTakenAtPrecision ?? "exact";
+        const datePreview =
+          vis.canSuggestDate && suggestion.suggestedTakenAt
+            ? (() => {
+                const day = fmt.ymd(momentYmd(suggestion.suggestedTakenAt, datePrec, timeZone), {
+                  year: true,
+                });
+                return datePrec === "dateOnly"
+                  ? day
+                  : `${day} ${fmt.time(new Date(suggestion.suggestedTakenAt), timeZone)}`;
+              })()
+            : null;
+        const previewLine = [placePreview, datePreview].filter(Boolean).join(" · ");
+
+        return (
           <div className="bg-muted/60 border-border flex flex-col items-start gap-2 rounded-lg border p-3 text-xs">
             <p className="text-foreground font-medium">
-              {t("syncEditChipTitle", {
-                source: suggestion.isFromPartner ? t("syncFromPartnerShort") : t("syncFromMe"),
-                diff:
-                  (suggestion.diffMinutes ?? 0) <= 0
-                    ? t("syncDiffSameMinute")
-                    : t("syncDiffMinutes", { minutes: suggestion.diffMinutes ?? 0 }),
-              })}
+              {t(titleKey, { source: sourceLabel, diff: diffLabel })}
             </p>
-            <p className="text-muted-foreground">
-              {suggestion.suggestedPlaceName?.trim() ||
-                `${suggestion.suggestedLat.toFixed(4)}, ${suggestion.suggestedLng.toFixed(4)}`}
-            </p>
+            {previewLine && <p className="text-muted-foreground tabular-nums">{previewLine}</p>}
             <Button
               type="button"
               variant="outline"
               size="xs"
               onClick={() => {
-                setPoint({ lat: suggestion.suggestedLat!, lng: suggestion.suggestedLng! });
-                if (suggestion.suggestedPlaceName?.trim() && !placeName.trim()) {
-                  setPlaceName(suggestion.suggestedPlaceName.trim());
+                if (vis.canSuggestLocation) {
+                  setPoint({ lat: suggestion.suggestedLat!, lng: suggestion.suggestedLng! });
+                  if (
+                    suggestion.suggestedPlaceName?.trim() &&
+                    (!placeName.trim() || moment.metaStatus === "suspect")
+                  ) {
+                    setPlaceName(suggestion.suggestedPlaceName.trim());
+                  }
+                }
+                if (vis.canSuggestDate && suggestion.suggestedTakenAt) {
+                  setTakenDate(
+                    momentDateInputValue(suggestion.suggestedTakenAt, datePrec, timeZone),
+                  );
+                  setTakenTime(
+                    momentTimeInputValue(suggestion.suggestedTakenAt, datePrec, timeZone),
+                  );
                 }
               }}
             >
-              <MapPin className="size-3.5" />
-              {t("syncEditApply")}
+              {vis.canSuggestLocation ? (
+                <MapPin className="size-3.5" />
+              ) : (
+                <Calendar className="size-3.5" />
+              )}
+              {t(applyKey)}
             </Button>
           </div>
-        )}
+        );
+      })()}
 
       <Input
         value={placeName}
