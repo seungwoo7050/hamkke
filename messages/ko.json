@@ -532,7 +532,20 @@
     "confidenceHigh": "정확도 높음",
     "confidenceMedium": "추천",
     "confidenceLow": "참고",
-    "ldrUnverifiedWarning": "서로 다른 지역일 수 있어요"
+    "ldrUnverifiedWarning": "서로 다른 지역일 수 있어요",
+    "bulkClearDateBtn": "날짜만 지우기",
+    "bulkClearDateConfirmTitle": "선택한 {count}건의 날짜를 지울까요?",
+    "bulkClearDateConfirmDesc": "위치와 한 줄 메모는 그대로 유지되고, 날짜만 비워져 정리함으로 이동해요.",
+    "bulkClearDateConfirmAction": "날짜 지우기",
+    "bulkClearedDateToast": "{count}건의 날짜를 비웠어요",
+    "bulkFlagBtn": "신고",
+    "bulkFlagTitle": "선택한 {count}건 오기입 신고",
+    "bulkFlagDesc": "잘못 기록된 항목을 고르면 정리함의 확인 필요 목록으로 옮겨져요.",
+    "bulkFlaggedToast": "{count}건을 확인 필요 목록으로 옮겼어요",
+    "selectMonthAction": "이 달 전체 선택",
+    "deselectMonthAction": "이 달 선택 해제",
+    "selectAllLoaded": "전체 선택",
+    "deselectAllLoaded": "전체 해제"
   },
   "meetups": {
     "title": "함께한 곳",

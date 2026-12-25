@@ -115,12 +115,18 @@ const FeatureCard = memo(function FeatureCard({
   ratio,
   priority,
   uploaderLabel,
+  selectable,
+  selected,
+  onToggleSelect,
   onOpen,
 }: {
   moment: GalleryMoment;
   ratio: number;
   priority: boolean;
   uploaderLabel: string;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
 }) {
   const t = useTranslations("moments");
@@ -135,11 +141,24 @@ const FeatureCard = memo(function FeatureCard({
   const showFooter = Boolean(caption || place);
 
   return (
-    <figure className="border-border/70 bg-background shadow-soft overflow-hidden rounded-2xl border">
+    <figure
+      className={cn(
+        "bg-background shadow-soft overflow-hidden rounded-2xl border",
+        selected ? "border-primary ring-primary ring-2" : "border-border/70",
+      )}
+    >
       <button
         type="button"
-        onClick={() => onOpen(moment.id)}
+        onClick={(e) => {
+          if (selectable && onToggleSelect) {
+            triggerLightHaptic();
+            onToggleSelect(moment.id, e.shiftKey);
+          } else {
+            onOpen(moment.id);
+          }
+        }}
         aria-label={caption ?? t("viewOriginal")}
+        aria-pressed={selectable ? Boolean(selected) : undefined}
         className="bg-muted duration-fast ease-standard relative block w-full touch-manipulation overflow-hidden text-left transition-transform active:scale-[0.98]"
         style={{ aspectRatio: `1 / ${ratio}` }}
       >
@@ -149,6 +168,19 @@ const FeatureCard = memo(function FeatureCard({
           priority={priority}
           featurePlayBadge
         />
+        {selectable && (
+          <span
+            aria-hidden
+            className={cn(
+              "absolute top-2.5 right-2.5 grid size-6 place-items-center rounded-full border backdrop-blur-sm transition-colors",
+              selected
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-white/75 bg-zinc-900/45 text-transparent",
+            )}
+          >
+            <Check className="size-3.5" />
+          </span>
+        )}
       </button>
 
       {showFooter && (
@@ -182,23 +214,38 @@ const CleanMediaCell = memo(function CleanMediaCell({
   className,
   style,
   priority = false,
+  selectable,
+  selected,
+  onToggleSelect,
   onOpen,
 }: {
   moment: GalleryMoment;
   className?: string;
   style?: React.CSSProperties;
   priority?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
 }) {
   const t = useTranslations("moments");
   return (
     <button
       type="button"
-      onClick={() => onOpen(moment.id)}
+      onClick={(e) => {
+        if (selectable && onToggleSelect) {
+          triggerLightHaptic();
+          onToggleSelect(moment.id, e.shiftKey);
+        } else {
+          onOpen(moment.id);
+        }
+      }}
       aria-label={moment.caption ?? t("viewOriginal")}
+      aria-pressed={selectable ? Boolean(selected) : undefined}
       style={style}
       className={cn(
-        "bg-muted duration-fast ease-standard relative block w-full touch-manipulation overflow-hidden rounded-xl text-left ring-1 ring-black/8 transition-transform ring-inset active:scale-[0.98] dark:ring-white/12",
+        "bg-muted duration-fast ease-standard relative block w-full touch-manipulation overflow-hidden rounded-xl text-left ring-1 transition-transform ring-inset active:scale-[0.98]",
+        selected ? "ring-primary ring-2" : "ring-black/8 dark:ring-white/12",
         className,
       )}
     >
@@ -207,6 +254,19 @@ const CleanMediaCell = memo(function CleanMediaCell({
         alt={moment.caption ?? t("altDefault")}
         priority={priority}
       />
+      {selectable && (
+        <span
+          aria-hidden
+          className={cn(
+            "absolute top-2 right-2 grid size-5 place-items-center rounded-full border backdrop-blur-sm transition-colors",
+            selected
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-white/75 bg-zinc-900/45 text-transparent",
+          )}
+        >
+          <Check className="size-3" />
+        </span>
+      )}
     </button>
   );
 });
@@ -217,6 +277,9 @@ const EditorialBlockView = memo(function EditorialBlockView({
   currentUserId,
   meLabel,
   partnerName,
+  selectable,
+  selectedIds,
+  onToggleSelect,
   onOpen,
 }: {
   block: EditorialBlock<GalleryMoment>;
@@ -224,6 +287,9 @@ const EditorialBlockView = memo(function EditorialBlockView({
   currentUserId: string;
   meLabel: string;
   partnerName: string;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
 }) {
   const { ref, visible, lockedHeight } = useViewportWindow(block.estimatedHeightPx);
@@ -250,6 +316,9 @@ const EditorialBlockView = memo(function EditorialBlockView({
                 ratio={row.ratio}
                 priority={isLead}
                 uploaderLabel={uploaderLabel}
+                selectable={selectable}
+                selected={Boolean(selectable && selectedIds?.has(row.item.id))}
+                onToggleSelect={onToggleSelect}
                 onOpen={onOpen}
               />
             );
@@ -266,6 +335,9 @@ const EditorialBlockView = memo(function EditorialBlockView({
                   <CleanMediaCell
                     moment={lead}
                     priority={isLead}
+                    selectable={selectable}
+                    selected={Boolean(selectable && selectedIds?.has(lead.id))}
+                    onToggleSelect={onToggleSelect}
                     className="h-full min-h-[210px]"
                     onOpen={onOpen}
                   />
@@ -274,10 +346,20 @@ const EditorialBlockView = memo(function EditorialBlockView({
                   <CleanMediaCell
                     moment={second}
                     priority={isLead}
+                    selectable={selectable}
+                    selected={Boolean(selectable && selectedIds?.has(second.id))}
+                    onToggleSelect={onToggleSelect}
                     className="aspect-square"
                     onOpen={onOpen}
                   />
-                  <CleanMediaCell moment={third} className="aspect-square" onOpen={onOpen} />
+                  <CleanMediaCell
+                    moment={third}
+                    selectable={selectable}
+                    selected={Boolean(selectable && selectedIds?.has(third.id))}
+                    onToggleSelect={onToggleSelect}
+                    className="aspect-square"
+                    onOpen={onOpen}
+                  />
                 </div>
               </div>
             );
@@ -295,6 +377,9 @@ const EditorialBlockView = memo(function EditorialBlockView({
                     <CleanMediaCell
                       moment={item}
                       priority={isLead}
+                      selectable={selectable}
+                      selected={Boolean(selectable && selectedIds?.has(item.id))}
+                      onToggleSelect={onToggleSelect}
                       style={{ aspectRatio: `1 / ${row.ratio}` }}
                       onOpen={onOpen}
                     />
@@ -318,56 +403,96 @@ export function StoryChapterList({
   currentUserId,
   meLabel,
   partnerName,
+  selectable,
+  selectedIds,
+  onToggleSelect,
+  onToggleChapterSelect,
   onOpen,
 }: {
   chapters: StoryChapter<GalleryMoment>[];
   currentUserId: string;
   meLabel: string;
   partnerName: string;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
+  onToggleChapterSelect?: (ids: string[]) => void;
   onOpen: (id: string) => void;
 }) {
   const t = useTranslations("moments");
 
   return (
     <div className="flex flex-col gap-8">
-      {chapters.map((chapter, chapterIdx) => (
-        <section key={chapter.key} className="flex flex-col gap-3">
-          {(chapter.yearMonthLabel || chapter.placeSummary) && (
-            <header className="flex items-end justify-between gap-3 pt-1">
-              <div className="min-w-0">
-                {chapter.yearMonthLabel && (
-                  <h3 className="text-foreground text-[19px] leading-tight font-bold tracking-tight">
-                    {chapter.yearMonthLabel}
-                  </h3>
-                )}
-                {chapter.placeSummary && (
-                  <p className="text-dusk-ink mt-0.5 flex items-center gap-1 truncate text-xs font-medium">
-                    <MapPin className="size-3 shrink-0" />
-                    <span className="truncate">{chapter.placeSummary}</span>
-                  </p>
-                )}
-              </div>
-              <span className="font-handwritten text-muted-foreground shrink-0 text-base leading-none">
-                {t("chapterCount", { count: chapter.totalCount })}
-              </span>
-            </header>
-          )}
+      {chapters.map((chapter, chapterIdx) => {
+        const chapterIds = chapter.blocks.flatMap((b) =>
+          b.rows.flatMap((r) => (r.kind === "feature" ? [r.item.id] : r.items.map((it) => it.id))),
+        );
+        const allChapterSelected =
+          Boolean(selectable) &&
+          chapterIds.length > 0 &&
+          chapterIds.every((id) => selectedIds?.has(id));
 
-          <div className="flex flex-col gap-2">
-            {chapter.blocks.map((block, blockIdx) => (
-              <EditorialBlockView
-                key={block.key}
-                block={block}
-                isFirstBlockOfFeed={chapterIdx === 0 && blockIdx === 0}
-                currentUserId={currentUserId}
-                meLabel={meLabel}
-                partnerName={partnerName}
-                onOpen={onOpen}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
+        return (
+          <section key={chapter.key} className="flex flex-col gap-3">
+            {(chapter.yearMonthLabel || chapter.placeSummary) && (
+              <header className="flex items-end justify-between gap-3 pt-1">
+                <div className="min-w-0">
+                  {chapter.yearMonthLabel && (
+                    <h3 className="text-foreground text-[19px] leading-tight font-bold tracking-tight">
+                      {chapter.yearMonthLabel}
+                    </h3>
+                  )}
+                  {chapter.placeSummary && (
+                    <p className="text-dusk-ink mt-0.5 flex items-center gap-1 truncate text-xs font-medium">
+                      <MapPin className="size-3 shrink-0" />
+                      <span className="truncate">{chapter.placeSummary}</span>
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {selectable && onToggleChapterSelect && chapterIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerLightHaptic();
+                        onToggleChapterSelect(chapterIds);
+                      }}
+                      className={cn(
+                        "duration-fast ease-standard touch-manipulation rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors active:scale-[0.97]",
+                        allChapterSelected
+                          ? "bg-primary text-primary-foreground font-semibold"
+                          : "bg-muted text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {allChapterSelected ? t("deselectMonthAction") : t("selectMonthAction")}
+                    </button>
+                  )}
+                  <span className="font-handwritten text-muted-foreground text-base leading-none">
+                    {t("chapterCount", { count: chapter.totalCount })}
+                  </span>
+                </div>
+              </header>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {chapter.blocks.map((block, blockIdx) => (
+                <EditorialBlockView
+                  key={block.key}
+                  block={block}
+                  isFirstBlockOfFeed={chapterIdx === 0 && blockIdx === 0}
+                  currentUserId={currentUserId}
+                  meLabel={meLabel}
+                  partnerName={partnerName}
+                  selectable={selectable}
+                  selectedIds={selectedIds}
+                  onToggleSelect={onToggleSelect}
+                  onOpen={onOpen}
+                />
+              ))}
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -386,7 +511,7 @@ const CompactGridBlock = memo(function CompactGridBlock({
   isFirstBlock: boolean;
   selectable?: boolean;
   selectedIds?: ReadonlySet<string>;
-  onToggleSelect?: (id: string) => void;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
 }) {
   const t = useTranslations("moments");
@@ -410,10 +535,10 @@ const CompactGridBlock = memo(function CompactGridBlock({
             <button
               key={moment.id}
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 if (selectable && onToggleSelect) {
                   triggerLightHaptic();
-                  onToggleSelect(moment.id);
+                  onToggleSelect(moment.id, e.shiftKey);
                 } else {
                   onOpen(moment.id);
                 }
@@ -460,7 +585,7 @@ export function CompactPhotoGrid({
   moments: GalleryMoment[];
   selectable?: boolean;
   selectedIds?: ReadonlySet<string>;
-  onToggleSelect?: (id: string) => void;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
 }) {
   const blocks: GalleryMoment[][] = [];
@@ -499,7 +624,7 @@ const MissingMetaTile = memo(function MissingMetaTile({
   mine: boolean;
   selectable?: boolean;
   selected?: boolean;
-  onToggleSelect?: (id: string) => void;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
   onEdit: (moment: GalleryMoment) => void;
   onDelete: (id: string) => void;
@@ -523,10 +648,10 @@ const MissingMetaTile = memo(function MissingMetaTile({
       <div className="relative">
         <button
           type="button"
-          onClick={() => {
+          onClick={(e) => {
             if (selectable && onToggleSelect) {
               triggerLightHaptic();
-              onToggleSelect(moment.id);
+              onToggleSelect(moment.id, e.shiftKey);
             } else {
               onOpen(moment.id);
             }
@@ -658,7 +783,7 @@ export function MissingMetaGrid({
   currentUserId: string;
   selectable?: boolean;
   selectedIds?: ReadonlySet<string>;
-  onToggleSelect?: (id: string) => void;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   onOpen: (id: string) => void;
   onEdit: (moment: GalleryMoment) => void;
   onDelete: (id: string) => void;

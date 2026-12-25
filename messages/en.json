@@ -532,7 +532,20 @@
     "confidenceHigh": "High match",
     "confidenceMedium": "Suggested",
     "confidenceLow": "Low match",
-    "ldrUnverifiedWarning": "Could be a different region"
+    "ldrUnverifiedWarning": "Could be a different region",
+    "bulkClearDateBtn": "Clear date only",
+    "bulkClearDateConfirmTitle": "Clear dates for {count} items?",
+    "bulkClearDateConfirmDesc": "Locations and captions are kept; only dates are cleared and moved to Needs Review.",
+    "bulkClearDateConfirmAction": "Clear dates",
+    "bulkClearedDateToast": "Cleared dates for {count} items",
+    "bulkFlagBtn": "Flag",
+    "bulkFlagTitle": "Flag {count} selected items",
+    "bulkFlagDesc": "Choose what is wrong to move these items to Check needed.",
+    "bulkFlaggedToast": "Moved {count} items to Check needed",
+    "selectMonthAction": "Select month",
+    "deselectMonthAction": "Deselect month",
+    "selectAllLoaded": "Select all",
+    "deselectAllLoaded": "Deselect all"
   },
   "meetups": {
     "title": "Places we've been",

@@ -149,6 +149,7 @@ export function MomentFeed() {
   );
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMomentIds, setSelectedMomentIds] = useState<Set<string>>(() => new Set());
+  const lastSelectedIdRef = useRef<string | null>(null);
 
   const filter = view === "needsReview" ? reviewFilter : "all";
   const listQuery = useInfiniteQuery({
@@ -239,6 +240,12 @@ export function MomentFeed() {
       onError: (err) => toast.error(err.message),
     }),
   );
+  const bulkFlagMutation = useMutation(
+    trpc.moment.bulkFlagMetadata.mutationOptions({
+      onSuccess: () => invalidateMoments(),
+      onError: (err) => toast.error(err.message),
+    }),
+  );
   const [scanning, setScanning] = useState(false);
 
   const moments = useMemo(
@@ -288,18 +295,59 @@ export function MomentFeed() {
     setSuggestionSelection((prev) => ({ ...prev, [momentId]: !currentChecked }));
   }
 
-  function toggleMomentSelection(id: string) {
+  function toggleMomentSelection(id: string, shiftKey = false) {
+    if (shiftKey && lastSelectedIdRef.current && lastSelectedIdRef.current !== id) {
+      const startIdx = moments.findIndex((m) => m.id === lastSelectedIdRef.current);
+      const endIdx = moments.findIndex((m) => m.id === id);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        setSelectedMomentIds((prev) => {
+          const next = new Set(prev);
+          for (let i = lo; i <= hi; i++) {
+            next.add(moments[i]!.id);
+          }
+          return next;
+        });
+        lastSelectedIdRef.current = id;
+        return;
+      }
+    }
     setSelectedMomentIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    lastSelectedIdRef.current = id;
+  }
+
+  function toggleChapterSelection(ids: string[]) {
+    if (ids.length === 0) return;
+    setSelectedMomentIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+    lastSelectedIdRef.current = ids[ids.length - 1] ?? null;
+  }
+
+  function toggleSelectAllLoaded() {
+    if (moments.length === 0) return;
+    setSelectedMomentIds((prev) => {
+      const allSelected = moments.every((m) => prev.has(m.id));
+      if (allSelected) return new Set();
+      return new Set(moments.map((m) => m.id));
+    });
   }
 
   function clearBulkSelection() {
     setSelectMode(false);
     setSelectedMomentIds(new Set());
+    lastSelectedIdRef.current = null;
   }
 
   async function handleQuickFixAnomaly(anomaly: ReviewAnomalyItem) {
@@ -462,6 +510,21 @@ export function MomentFeed() {
               {t("backToGallery")}
             </Button>
             <div className="flex items-center gap-1">
+              {selectMode && moments.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    triggerLightHaptic();
+                    toggleSelectAllLoaded();
+                  }}
+                >
+                  {moments.every((m) => selectedMomentIds.has(m.id))
+                    ? t("deselectAllLoaded")
+                    : t("selectAllLoaded")}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant={selectMode ? "secondary" : "ghost"}
@@ -540,10 +603,7 @@ export function MomentFeed() {
               type="button"
               role="tab"
               aria-selected={view === "story"}
-              onClick={() => {
-                clearBulkSelection();
-                setView("story");
-              }}
+              onClick={() => setView("story")}
               className={cn(
                 "duration-fast ease-standard inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
                 view === "story"
@@ -591,21 +651,34 @@ export function MomentFeed() {
 
           {view !== "map" && (
             <div className="flex items-center gap-1">
-              {view === "grid" && (
+              {selectMode && moments.length > 0 && (
                 <Button
                   type="button"
-                  variant={selectMode ? "secondary" : "ghost"}
+                  variant="ghost"
                   size="xs"
                   onClick={() => {
                     triggerLightHaptic();
-                    if (selectMode) clearBulkSelection();
-                    else setSelectMode(true);
+                    toggleSelectAllLoaded();
                   }}
                 >
-                  <CheckSquare className="size-3.5" />
-                  {selectMode ? t("bulkDoneSelect") : t("bulkSelectBtn")}
+                  {moments.every((m) => selectedMomentIds.has(m.id))
+                    ? t("deselectAllLoaded")
+                    : t("selectAllLoaded")}
                 </Button>
               )}
+              <Button
+                type="button"
+                variant={selectMode ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => {
+                  triggerLightHaptic();
+                  if (selectMode) clearBulkSelection();
+                  else setSelectMode(true);
+                }}
+              >
+                <CheckSquare className="size-3.5" />
+                {selectMode ? t("bulkDoneSelect") : t("bulkSelectBtn")}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -873,6 +946,10 @@ export function MomentFeed() {
               currentUserId={currentUserId}
               meLabel={tc("me")}
               partnerName={partnerName}
+              selectable={selectMode}
+              selectedIds={selectedMomentIds}
+              onToggleSelect={toggleMomentSelection}
+              onToggleChapterSelect={toggleChapterSelection}
               onOpen={openGalleryLightbox}
             />
           ) : view === "grid" ? (
@@ -904,7 +981,7 @@ export function MomentFeed() {
         </div>
       )}
 
-      {selectMode && (view === "needsReview" || view === "grid") && (
+      {selectMode && view !== "map" && (
         <BulkMetaActionBar
           selectedCount={selectedMomentIds.size}
           firstPreviewMoment={
@@ -913,7 +990,10 @@ export function MomentFeed() {
           timeZone={userTimeZone}
           initialCenter={me}
           pending={
-            bulkUpdateMutation.isPending || bulkShiftMutation.isPending || verifyMutation.isPending
+            bulkUpdateMutation.isPending ||
+            bulkShiftMutation.isPending ||
+            bulkFlagMutation.isPending ||
+            verifyMutation.isPending
           }
           onClearSelection={clearBulkSelection}
           onBulkUpdateDate={async ({ takenAt, takenAtPrecision }) => {
@@ -928,6 +1008,19 @@ export function MomentFeed() {
               updated += res.updated;
             }
             toast(t("bulkUpdatedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+          onBulkClearDate={async () => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await bulkUpdateMutation.mutateAsync({
+                ids,
+                takenAt: null,
+              });
+              updated += res.updated;
+            }
+            toast(t("bulkClearedDateToast", { count: updated }));
             clearBulkSelection();
           }}
           onBulkUpdatePlace={async ({ lat, lng, placeName }) => {
@@ -953,6 +1046,16 @@ export function MomentFeed() {
               updated += res.updated;
             }
             toast(t("bulkShiftedToast", { count: updated }));
+            clearBulkSelection();
+          }}
+          onBulkFlagMetadata={async (fields) => {
+            const batches = chunkArray([...selectedMomentIds], 100);
+            let updated = 0;
+            for (const ids of batches) {
+              const res = await bulkFlagMutation.mutateAsync({ ids, fields });
+              updated += res.updated;
+            }
+            toast(t("bulkFlaggedToast", { count: updated }));
             clearBulkSelection();
           }}
           onBulkVerify={async () => {

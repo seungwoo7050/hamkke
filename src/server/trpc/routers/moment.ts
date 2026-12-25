@@ -632,18 +632,29 @@ export const momentRouter = router({
     .mutation(async ({ ctx, input }) => {
       assertNotDemoUser(ctx.session.user.email, ctx.locale);
       const uniqueIds = [...new Set(input.ids)];
+      const isClearing = input.takenAt === null || (input.lat === null && input.lng === null);
 
-      const data: Prisma.MomentUpdateManyMutationInput = {
-        metaStatus: "verified",
-        metaVerifiedAt: new Date(),
-        metaFlaggedFields: [],
-        metaFlaggedReason: null,
-      };
+      const data: Prisma.MomentUpdateManyMutationInput = isClearing
+        ? {
+            metaStatus: "normal",
+            metaVerifiedAt: null,
+            metaFlaggedFields: [],
+            metaFlaggedReason: null,
+          }
+        : {
+            metaStatus: "verified",
+            metaVerifiedAt: new Date(),
+            metaFlaggedFields: [],
+            metaFlaggedReason: null,
+          };
       if (input.takenAt !== undefined) {
         data.takenAt = input.takenAt;
         data.takenAtSource = input.takenAt ? "manual" : null;
+        if (input.takenAt === null) {
+          data.takenAtPrecision = "exact";
+        }
       }
-      if (input.takenAtPrecision !== undefined) {
+      if (input.takenAtPrecision !== undefined && input.takenAt !== null) {
         data.takenAtPrecision = input.takenAtPrecision;
       }
       if (input.lat !== undefined || input.lng !== undefined) {
@@ -661,6 +672,33 @@ export const momentRouter = router({
           data,
         }),
       );
+      return { updated: res.count };
+    }),
+
+  bulkFlagMetadata: spaceProcedure
+    .input(
+      z.object({
+        ids: z.array(z.string().min(1)).min(1).max(100),
+        fields: z
+          .array(z.enum(["takenAt", "location"]))
+          .min(1)
+          .max(2),
+        reason: z.string().trim().max(200).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+      const uniqueIds = [...new Set(input.ids)];
+      const uniqueFields = [...new Set(input.fields)];
+      const res = await prisma.moment.updateMany({
+        where: { spaceId: ctx.space.id, id: { in: uniqueIds } },
+        data: {
+          metaStatus: "suspect",
+          metaFlaggedFields: uniqueFields,
+          metaFlaggedReason: input.reason || null,
+          metaVerifiedAt: null,
+        },
+      });
       return { updated: res.count };
     }),
 

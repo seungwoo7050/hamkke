@@ -966,6 +966,34 @@ describe("moment 라우터 (통합)", { timeout: 30_000 }, () => {
       const m3AfterVerify = await prisma.moment.findUniqueOrThrow({ where: { id: m3.id } });
       expect(m3AfterVerify.metaStatus).toBe("verified");
       expect(m3AfterVerify.metaVerifiedAt).not.toBeNull();
+
+      // bulkUpdate({ takenAt: null })로 날짜만 지우면 위치는 유지되고 metaStatus가 normal로 돌아간다
+      const cleared = await caller.moment.bulkUpdate({ ids: [m2.id, m3.id], takenAt: null });
+      expect(cleared.updated).toBe(2);
+      const [m2Cleared, m3Cleared] = await Promise.all([
+        prisma.moment.findUniqueOrThrow({ where: { id: m2.id } }),
+        prisma.moment.findUniqueOrThrow({ where: { id: m3.id } }),
+      ]);
+      expect(m2Cleared.takenAt).toBeNull();
+      expect(m2Cleared.takenAtSource).toBeNull();
+      expect(m2Cleared.lat).toBe(37.5446);
+      expect(m2Cleared.placeName).toBe("성수 카페");
+      expect(m2Cleared.metaStatus).toBe("normal");
+      expect(m2Cleared.metaVerifiedAt).toBeNull();
+      expect(m3Cleared.takenAt).toBeNull();
+      expect(m3Cleared.lat).toBe(37.55);
+
+      const afterClearList = await caller.moment.list({ filter: "missingMeta" });
+      expect(afterClearList.missingMetaCount).toBe(2);
+
+      // bulkFlagMetadata로 여러 건을 한 번에 오기입 신고한다
+      const bulkFlagged = await caller.moment.bulkFlagMetadata({
+        ids: [m1.id, m3.id],
+        fields: ["takenAt"],
+      });
+      expect(bulkFlagged.updated).toBe(2);
+      const afterBulkFlag = await caller.moment.list({ filter: "suspect" });
+      expect(afterBulkFlag.suspectMetaCount).toBe(2);
     });
 
     it("suggestionsForOne은 정상 항목이면 null을 돌려주고, suspect 항목에 대해 allowOverwrite=true일 때만 덮어쓴다", async () => {

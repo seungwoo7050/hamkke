@@ -3,11 +3,29 @@
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { motion } from "motion/react";
-import { ArrowRight, Calendar, Check, Clock, Loader2, MapPin, X } from "lucide-react";
+import {
+  ArrowRight,
+  Calendar,
+  CalendarOff,
+  Check,
+  Clock,
+  Flag,
+  Loader2,
+  MapPin,
+  X,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { LatLngPoint } from "@/components/location-picker-map";
 import { Button } from "@/components/ui/button";
 import { DateField, localTodayValue } from "@/components/ui/date-field";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { MagneticScrubber } from "@/components/ui/magnetic-scrubber";
@@ -31,8 +49,10 @@ export function BulkMetaActionBar({
   pending,
   onClearSelection,
   onBulkUpdateDate,
+  onBulkClearDate,
   onBulkUpdatePlace,
   onBulkShiftTime,
+  onBulkFlagMetadata,
   onBulkVerify,
 }: {
   selectedCount: number;
@@ -48,12 +68,14 @@ export function BulkMetaActionBar({
     takenAt: string;
     takenAtPrecision: MomentDatePrecision;
   }) => Promise<void>;
+  onBulkClearDate: () => Promise<void>;
   onBulkUpdatePlace: (payload: {
     lat: number;
     lng: number;
     placeName: string | null;
   }) => Promise<void>;
   onBulkShiftTime: (offsetMinutes: number) => Promise<void>;
+  onBulkFlagMetadata: (fields: ("takenAt" | "location")[]) => Promise<void>;
   onBulkVerify: () => Promise<void>;
 }) {
   const t = useTranslations("moments");
@@ -62,8 +84,10 @@ export function BulkMetaActionBar({
   const reduced = useReducedMotionSafe();
 
   const [dateDrawerOpen, setDateDrawerOpen] = useState(false);
+  const [clearDateConfirmOpen, setClearDateConfirmOpen] = useState(false);
   const [placeDrawerOpen, setPlaceDrawerOpen] = useState(false);
   const [shiftDrawerOpen, setShiftDrawerOpen] = useState(false);
+  const [flagDrawerOpen, setFlagDrawerOpen] = useState(false);
 
   const [bulkDate, setBulkDate] = useState(() => localTodayValue());
   const [bulkTime, setBulkTime] = useState("");
@@ -89,7 +113,7 @@ export function BulkMetaActionBar({
         <motion.div
           layout={!reduced}
           transition={SPRING_GENTLE}
-          className="bg-background/85 shadow-elevated pointer-events-auto flex max-w-md items-center gap-1 rounded-2xl p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ring-1 ring-black/8 backdrop-blur-xl ring-inset dark:ring-white/12"
+          className="bg-background/85 shadow-elevated pointer-events-auto flex max-w-[calc(100vw-2rem)] items-center gap-1 rounded-2xl p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ring-1 ring-black/8 backdrop-blur-xl ring-inset dark:ring-white/12"
         >
           {selectedCount === 0 ? (
             <div className="flex items-center gap-2 px-2.5 py-1 text-xs">
@@ -149,6 +173,19 @@ export function BulkMetaActionBar({
               >
                 <MapPin className="size-3.5" />
                 {t("bulkPlaceBtn")}
+              </button>
+
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  triggerLightHaptic();
+                  setFlagDrawerOpen(true);
+                }}
+                className="hover:bg-muted text-foreground duration-fast ease-standard inline-flex touch-manipulation items-center gap-1 rounded-[10px] px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-[0.97]"
+              >
+                <Flag className="size-3.5" />
+                {t("bulkFlagBtn")}
               </button>
 
               <button
@@ -219,6 +256,105 @@ export function BulkMetaActionBar({
               >
                 {tm("save")}
               </Button>
+
+              <div className="border-border/70 border-t pt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending}
+                  className="w-full touch-manipulation active:scale-[0.97]"
+                  onClick={() => {
+                    triggerLightHaptic();
+                    setClearDateConfirmOpen(true);
+                  }}
+                >
+                  <CalendarOff className="size-4" />
+                  {t("bulkClearDateBtn")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </DrawerContent>
+      </Drawer>
+
+      <Dialog open={clearDateConfirmOpen} onOpenChange={setClearDateConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("bulkClearDateConfirmTitle", { count: selectedCount })}</DialogTitle>
+            <DialogDescription>{t("bulkClearDateConfirmDesc")}</DialogDescription>
+          </DialogHeader>
+          <div className="mt-4 flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button type="button" variant="ghost">
+                {t("cancel")}
+              </Button>
+            </DialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={pending}
+              onClick={async () => {
+                await onBulkClearDate();
+                setClearDateConfirmOpen(false);
+                setDateDrawerOpen(false);
+              }}
+            >
+              {t("bulkClearDateConfirmAction")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 일괄 오기입 신고 Drawer */}
+      <Drawer open={flagDrawerOpen} onOpenChange={setFlagDrawerOpen}>
+        <DrawerContent>
+          <div className="overflow-y-auto">
+            <DrawerHeader className="pb-4">
+              <DrawerTitle>{t("bulkFlagTitle", { count: selectedCount })}</DrawerTitle>
+            </DrawerHeader>
+            <div className="flex flex-col gap-3">
+              <p className="text-muted-foreground text-xs">{t("bulkFlagDesc")}</p>
+              <div className="grid grid-cols-3 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pending}
+                  className="touch-manipulation active:scale-[0.97]"
+                  onClick={async () => {
+                    triggerLightHaptic();
+                    await onBulkFlagMetadata(["takenAt"]);
+                    setFlagDrawerOpen(false);
+                  }}
+                >
+                  {t("flagDateBtn")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pending}
+                  className="touch-manipulation active:scale-[0.97]"
+                  onClick={async () => {
+                    triggerLightHaptic();
+                    await onBulkFlagMetadata(["location"]);
+                    setFlagDrawerOpen(false);
+                  }}
+                >
+                  {t("flagLocationBtn")}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={pending}
+                  className="touch-manipulation active:scale-[0.97]"
+                  onClick={async () => {
+                    triggerLightHaptic();
+                    await onBulkFlagMetadata(["takenAt", "location"]);
+                    setFlagDrawerOpen(false);
+                  }}
+                >
+                  {t("flagBothBtn")}
+                </Button>
+              </div>
             </div>
           </div>
         </DrawerContent>
