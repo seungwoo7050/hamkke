@@ -3,6 +3,8 @@
 // 대용량 영상(최대 100MB)은 전체를 메모리에 올리지 않고 최상위 박스 헤더만 점프해
 // moov 박스만 부분 읽기(Blob.slice)한다.
 
+import { fromZonedLocal } from "./datetime";
+
 export type ExtractedMediaMetadata = {
   takenAt: Date | null;
   lat: number | null;
@@ -54,8 +56,21 @@ function readAscii(bytes: Uint8Array, offset: number, length: number): string {
   return out;
 }
 
-/** EXIF "YYYY:MM:DD HH:MM:SS" + 선택 OffsetTime("+09:00") → Date. */
-export function parseExifDate(raw: string, offset?: string): Date | null {
+function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** EXIF "YYYY:MM:DD HH:MM:SS" + 선택 OffsetTime("+09:00") + 선택 fallbackTimeZone → Date. */
+export function parseExifDate(
+  raw: string,
+  offset?: string,
+  fallbackTimeZone?: string,
+): Date | null {
   const match = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(raw.trim());
   if (!match) return null;
   const [, ys, ms, ds, hs, mins, ss] = match;
@@ -71,6 +86,9 @@ export function parseExifDate(raw: string, offset?: string): Date | null {
   let date: Date;
   if (cleanOffset && /^(?:Z|[+-]\d{2}:\d{2})$/.test(cleanOffset)) {
     date = new Date(`${ys}-${ms}-${ds}T${hs}:${mins}:${ss}${cleanOffset}`);
+  } else if (fallbackTimeZone && isValidTimeZone(fallbackTimeZone)) {
+    const base = fromZonedLocal(`${ys}-${ms}-${ds}T${hs}:${mins}`, fallbackTimeZone);
+    date = new Date(base.getTime() + sec * 1000);
   } else {
     date = new Date(y, m - 1, d, hh, mm, sec);
   }
@@ -111,7 +129,11 @@ function readGpsDms(
   return parts[0] + parts[1] / 60 + parts[2] / 3600;
 }
 
-function parseTiffExif(bytes: Uint8Array, tiffStart: number): ParsedTimestampLocation {
+function parseTiffExif(
+  bytes: Uint8Array,
+  tiffStart: number,
+  fallbackTimeZone?: string,
+): ParsedTimestampLocation {
   const empty: ParsedTimestampLocation = { takenAt: null, lat: null, lng: null };
   if (tiffStart < 0 || tiffStart + 8 > bytes.length) return empty;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -174,7 +196,9 @@ function parseTiffExif(bytes: Uint8Array, tiffStart: number): ParsedTimestampLoc
   }
 
   const rawDate = dateOriginal || createDate || dateTime0;
-  const takenAt = rawDate ? parseExifDate(rawDate, offsetOriginal || offsetTime) : null;
+  const takenAt = rawDate
+    ? parseExifDate(rawDate, offsetOriginal || offsetTime, fallbackTimeZone)
+    : null;
 
   let lat: number | null = null;
   let lng: number | null = null;
@@ -219,7 +243,10 @@ function parseTiffExif(bytes: Uint8Array, tiffStart: number): ParsedTimestampLoc
 }
 
 /** JPEG APP1 / PNG eXIf / WebP EXIF 버퍼에서 촬영일·GPS를 추출한다. */
-export function parseExifFromBuffer(bytes: Uint8Array): ParsedTimestampLocation {
+export function parseExifFromBuffer(
+  bytes: Uint8Array,
+  fallbackTimeZone?: string,
+): ParsedTimestampLocation {
   const empty: ParsedTimestampLocation = { takenAt: null, lat: null, lng: null };
   if (bytes.length < 12) return empty;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -242,7 +269,7 @@ export function parseExifFromBuffer(bytes: Uint8Array): ParsedTimestampLocation 
       if (marker === 0xe1 && segLen >= 8 && readAscii(bytes, offset + 2, 4) === "Exif") {
         // "Exif\0\0" 뒤가 TIFF 헤더
         if (bytes[offset + 6] === 0 && bytes[offset + 7] === 0) {
-          return parseTiffExif(bytes, offset + 8);
+          return parseTiffExif(bytes, offset + 8, fallbackTimeZone);
         }
       }
       offset += segLen;
@@ -268,7 +295,7 @@ export function parseExifFromBuffer(bytes: Uint8Array): ParsedTimestampLocation 
       const dataStart = offset + 8;
       if (dataStart + chunkLen > bytes.length) break;
       if (chunkType === "eXIf") {
-        return parseTiffExif(bytes, dataStart);
+        return parseTiffExif(bytes, dataStart, fallbackTimeZone);
       }
       if (chunkType === "IEND") break;
       offset = dataStart + chunkLen + 4; // +4 CRC
@@ -290,7 +317,7 @@ export function parseExifFromBuffer(bytes: Uint8Array): ParsedTimestampLocation 
           readAscii(bytes, dataStart, 4) === "Exif" &&
           bytes[dataStart + 4] === 0 &&
           bytes[dataStart + 5] === 0;
-        return parseTiffExif(bytes, hasPrefix ? dataStart + 6 : dataStart);
+        return parseTiffExif(bytes, hasPrefix ? dataStart + 6 : dataStart, fallbackTimeZone);
       }
       // RIFF chunk는 짝수 경계로 패딩된다.
       offset = dataStart + chunkLen + (chunkLen % 2);
@@ -428,8 +455,11 @@ export function parseImageDimensionsFromBytes(
 }
 
 /** DOM 없이 순수 바이트 버퍼에서 이미지의 촬영일·GPS·해상도를 한 번에 추출한다. */
-export function extractImageMetadataFromBytes(bytes: Uint8Array): ExtractedMediaMetadata {
-  const exif = parseExifFromBuffer(bytes);
+export function extractImageMetadataFromBytes(
+  bytes: Uint8Array,
+  fallbackTimeZone?: string,
+): ExtractedMediaMetadata {
+  const exif = parseExifFromBuffer(bytes, fallbackTimeZone);
   const dim = parseImageDimensionsFromBytes(bytes);
   return {
     takenAt: exif.takenAt,
@@ -729,7 +759,10 @@ function readVideoDimensions(
 }
 
 /** 업로드 직전 사진·영상 파일에서 촬영일·GPS·해상도·길이를 안전하게 추출한다. */
-export async function extractMediaMetadata(file: File): Promise<ExtractedMediaMetadata> {
+export async function extractMediaMetadata(
+  file: File,
+  fallbackTimeZone?: string,
+): Promise<ExtractedMediaMetadata> {
   const empty: ExtractedMediaMetadata = {
     takenAt: null,
     lat: null,
@@ -761,7 +794,9 @@ export async function extractMediaMetadata(file: File): Promise<ExtractedMediaMe
         file.arrayBuffer().catch(() => null),
         readImageDimensions(file),
       ]);
-      const parsed = buf ? extractImageMetadataFromBytes(new Uint8Array(buf)) : empty;
+      const parsed = buf
+        ? extractImageMetadataFromBytes(new Uint8Array(buf), fallbackTimeZone)
+        : empty;
       return {
         takenAt: parsed.takenAt,
         lat: parsed.lat,

@@ -26,9 +26,9 @@ function makeBox(type: string, payload: Uint8Array): Uint8Array {
 }
 
 /** DateTimeOriginal + 서울 GPS + SOF0(1200x1600)가 담긴 최소 JPEG 바이트를 만든다. */
-function makeExifJpeg(): Uint8Array {
+function makeExifJpeg(offsetStr: string | null = "+09:00"): Uint8Array {
   const dateStr = ascii("2025:06:01 15:30:00\0");
-  const tzStr = ascii("+09:00\0");
+  const tzStr = offsetStr ? ascii(`${offsetStr}\0`) : null;
   const tiff = new Uint8Array(256);
   const v = new DataView(tiff.buffer);
   tiff[0] = 0x49;
@@ -48,17 +48,19 @@ function makeExifJpeg(): Uint8Array {
   v.setUint32(26, 1, true);
   v.setUint32(30, 96, true);
 
-  // ExifIFD at 40: DateTimeOriginal(0x9003) + OffsetTimeOriginal(0x9011)
-  v.setUint16(40, 2, true);
+  // ExifIFD at 40: DateTimeOriginal(0x9003) + optional OffsetTimeOriginal(0x9011)
+  v.setUint16(40, tzStr ? 2 : 1, true);
   v.setUint16(42, 0x9003, true);
   v.setUint16(44, 2, true);
   v.setUint32(46, dateStr.length, true);
   v.setUint32(50, 170, true);
 
-  v.setUint16(54, 0x9011, true);
-  v.setUint16(56, 2, true);
-  v.setUint32(58, tzStr.length, true);
-  v.setUint32(62, 192, true);
+  if (tzStr) {
+    v.setUint16(54, 0x9011, true);
+    v.setUint16(56, 2, true);
+    v.setUint32(58, tzStr.length, true);
+    v.setUint32(62, 192, true);
+  }
 
   // GPS IFD at 96: N 37°34'0", E 126°58'40.8"
   v.setUint16(96, 4, true);
@@ -83,7 +85,7 @@ function makeExifJpeg(): Uint8Array {
   v.setUint32(142, 224, true);
 
   tiff.set(dateStr, 170);
-  tiff.set(tzStr, 192);
+  if (tzStr) tiff.set(tzStr, 192);
   // lat: 37, 34, 0
   v.setUint32(200, 37, true);
   v.setUint32(204, 1, true);
@@ -249,14 +251,18 @@ describe("moment-backfill (통합)", () => {
 
     const savedImg = await prisma.moment.findUniqueOrThrow({ where: { id: imgRow.id } });
     expect(savedImg.takenAt?.toISOString()).toBe(manualDate.toISOString());
+    expect(savedImg.takenAtSource).toBeNull();
     expect(savedImg.lat).toBeCloseTo(37.5667, 3);
     expect(savedImg.lng).toBeCloseTo(126.978, 3);
+    expect(savedImg.locationSource).toBe("exif");
     expect(savedImg.width).toBe(1200);
     expect(savedImg.height).toBe(1600);
     expect(savedImg.metadataScannedAt).not.toBeNull();
 
     const savedMov = await prisma.moment.findUniqueOrThrow({ where: { id: movRow.id } });
     expect(savedMov.takenAt?.toISOString()).toBe("2025-08-10T08:00:00.000Z");
+    expect(savedMov.takenAtSource).toBe("exif");
+    expect(savedMov.locationSource).toBe("exif");
     expect(savedMov.lat).toBeCloseTo(35.6762, 3);
     expect(savedMov.width).toBe(1080);
     expect(savedMov.height).toBe(1920);
@@ -271,7 +277,30 @@ describe("moment-backfill (통합)", () => {
     expect(second).toEqual({ scanned: 0, updated: 0, failed: 0, remaining: 0 });
   });
 
-  it("일시적 스토리지 오류 시 metadataScannedAt을 남기지 않아 재시도할 수 있다", async () => {
+  it("OffsetTime이 없는 EXIF 사진은 업로더의 User.timezone을 기준으로 촬영 시각을 복원한다", async () => {
+    await prisma.user.update({ where: { id: userId }, data: { timezone: "America/New_York" } });
+    const jpegNoOffset = makeExifJpeg(null);
+    const row = await prisma.moment.create({
+      data: {
+        spaceId,
+        uploaderId: userId,
+        mediaUrl: `moments/${spaceId}/ny-no-offset.jpg`,
+        mediaKind: "image",
+        mediaSize: jpegNoOffset.length,
+      },
+    });
+    const { reader } = makeMemoryReader({ [row.mediaUrl]: jpegNoOffset });
+    const res = await scanSpaceMissingMoments({ spaceId, reader });
+    expect(res).toEqual({ scanned: 1, updated: 1, failed: 0, remaining: 0 });
+
+    const saved = await prisma.moment.findUniqueOrThrow({ where: { id: row.id } });
+    // 2025-06-01 15:30:00 America/New_York (EDT, -04:00) -> 19:30:00Z
+    expect(saved.takenAt?.toISOString()).toBe("2025-06-01T19:30:00.000Z");
+    expect(saved.takenAtPrecision).toBe("exact");
+    expect(saved.takenAtSource).toBe("exif");
+  });
+
+  it("스토리지 읽기 오류 시 metadataScanFailedAt을 기록해 무한 재시도 루프를 막는다", async () => {
     const row = await prisma.moment.create({
       data: {
         spaceId,
@@ -291,8 +320,12 @@ describe("moment-backfill (통합)", () => {
     };
 
     const res = await scanSpaceMissingMoments({ spaceId, reader: failingReader });
-    expect(res).toEqual({ scanned: 0, updated: 0, failed: 1, remaining: 1 });
+    expect(res).toEqual({ scanned: 0, updated: 0, failed: 1, remaining: 0 });
     const reloaded = await prisma.moment.findUniqueOrThrow({ where: { id: row.id } });
     expect(reloaded.metadataScannedAt).toBeNull();
+    expect(reloaded.metadataScanFailedAt).not.toBeNull();
+
+    const second = await scanSpaceMissingMoments({ spaceId, reader: failingReader });
+    expect(second).toEqual({ scanned: 0, updated: 0, failed: 0, remaining: 0 });
   });
 });

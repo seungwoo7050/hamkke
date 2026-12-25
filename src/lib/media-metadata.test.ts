@@ -192,6 +192,32 @@ describe("media-metadata 파서", () => {
     expect(parseExifDate("not-a-date")).toBeNull();
   });
 
+  it("OffsetTime이 없는 EXIF 날짜는 fallbackTimeZone(Asia/Seoul, America/New_York)으로 해석하고 명시적 오프셋을 우선한다", () => {
+    const seoul = parseExifDate("2025:04:10 14:30:25", undefined, "Asia/Seoul");
+    expect(seoul?.toISOString()).toBe("2025-04-10T05:30:25.000Z");
+
+    const nyWinter = parseExifDate("2025:01:15 09:00:10", undefined, "America/New_York");
+    expect(nyWinter?.toISOString()).toBe("2025-01-15T14:00:10.000Z");
+
+    // 명시적 OffsetTime이 있으면 fallbackTimeZone보다 우선한다.
+    const explicitWins = parseExifDate("2025:04:10 14:30:00", "-04:00", "Asia/Seoul");
+    expect(explicitWins?.toISOString()).toBe("2025-04-10T18:30:00.000Z");
+
+    // 잘못된 타임존 문자열이어도 예외를 던지지 않는다.
+    const invalidTz = parseExifDate("2025:04:10 14:30:00", undefined, "Invalid/Zone");
+    expect(invalidTz).not.toBeNull();
+
+    // extractImageMetadataFromBytes도 fallbackTimeZone을 전달한다.
+    const tiffNoOffset = buildTiffPayload({
+      le: true,
+      dateTimeOriginal: "2025:05:12 00:30:00",
+      lat: { ref: "N", d: 37, m: 33, s: 59.4 },
+      lng: { ref: "E", d: 126, m: 58, s: 40.8 },
+    });
+    const extracted = extractImageMetadataFromBytes(wrapJpeg(tiffNoOffset), "Asia/Seoul");
+    expect(extracted.takenAt?.toISOString()).toBe("2025-05-11T15:30:00.000Z");
+  });
+
   it("JPEG Little-Endian EXIF에서 촬영일과 서울 GPS를 추출한다", () => {
     const tiff = buildTiffPayload({
       le: true,
