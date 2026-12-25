@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildMomentToTripStopMap,
+  clampRewindIndices,
   classifyTransportMode,
   computeBearingDeg,
   formatDwellDurationMinutes,
@@ -213,5 +215,35 @@ describe("travel-rewind 세그멘테이션·경로 엔진", () => {
     expect(formatDwellDurationMinutes(t0, t0)).toBe(0);
     expect(formatDwellDurationMinutes(t0, t0 - 5000)).toBe(0);
     expect(formatDwellDurationMinutes(t0, t0 + 90 * 60_000)).toBe(90);
+  });
+
+  it("buildMomentToTripStopMap 및 clampRewindIndices: 다중 여정 매핑과 인덱스 클램프를 수행한다", () => {
+    const t0 = new Date("2026-05-01T10:00:00.000Z").getTime();
+    const trips = segmentTravelTrips([
+      makeMoment("m1", { takenAt: new Date(t0), lat: 37.5665, lng: 126.978, placeName: "서울" }),
+      makeMoment("m2", {
+        takenAt: new Date(t0 + 4 * 3_600_000),
+        lat: 37.52,
+        lng: 127.02,
+        placeName: "강남",
+      }),
+      makeMoment("m3", {
+        takenAt: new Date(t0 + 72 * 3_600_000),
+        lat: 35.1796,
+        lng: 129.0756,
+        placeName: "부산",
+      }),
+    ]);
+
+    const lookup = buildMomentToTripStopMap(trips);
+    expect(lookup.get("m1")).toEqual({ tripIndex: 0, stopIndex: 0 });
+    expect(lookup.get("m2")).toEqual({ tripIndex: 0, stopIndex: 1 });
+    expect(lookup.get("m3")).toEqual({ tripIndex: 1, stopIndex: 0 });
+    expect(lookup.get("missing")).toBeUndefined();
+
+    expect(clampRewindIndices([], 5, 3)).toEqual({ tripIndex: 0, stopIndex: 0 });
+    expect(clampRewindIndices(trips, -2, -1)).toEqual({ tripIndex: 0, stopIndex: 0 });
+    expect(clampRewindIndices(trips, 99, 99)).toEqual({ tripIndex: 1, stopIndex: 0 });
+    expect(clampRewindIndices(trips, 0, 5)).toEqual({ tripIndex: 0, stopIndex: 1 });
   });
 });

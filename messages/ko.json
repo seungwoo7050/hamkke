@@ -464,6 +464,8 @@
     "rewindScrubber": "여정 스팟 탐색",
     "rewindTripSelector": "여정 선택",
     "rewindTripDefault": "여정 {index}",
+    "rewindTripMeta": "{stops}곳 · {count}장",
+    "mapRewindThisTrip": "이 여정 리와인드",
     "rewindTogether": "함께",
     "rewindRecapTitle": "우리의 여행 기록",
     "rewindRecapDistance": "이동 거리",

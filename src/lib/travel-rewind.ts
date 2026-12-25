@@ -9,6 +9,7 @@ export type RewindMomentInput = {
   lat: number;
   lng: number;
   takenAt: Date | string | null;
+  takenAtPrecision?: "exact" | "dateOnly";
   createdAt: Date | string;
   placeName: string | null;
   uploaderId: string;
@@ -322,6 +323,46 @@ export function interpolatePathAt(
 
   const bearingDeg = computeBearingDeg({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
   return { latLng, partialPath, bearingDeg };
+}
+
+export type MomentTripStopMatch = {
+  tripIndex: number;
+  stopIndex: number;
+};
+
+/**
+ * 여정 목록에서 각 momentId가 속한 (tripIndex, stopIndex)를 O(1) 조회할 수 있는 맵을 만든다.
+ */
+export function buildMomentToTripStopMap(
+  trips: readonly TravelTrip[],
+): Map<string, MomentTripStopMatch> {
+  const map = new Map<string, MomentTripStopMatch>();
+  for (let tripIndex = 0; tripIndex < trips.length; tripIndex++) {
+    const trip = trips[tripIndex]!;
+    for (let stopIndex = 0; stopIndex < trip.stops.length; stopIndex++) {
+      const stop = trip.stops[stopIndex]!;
+      for (const m of stop.moments) {
+        map.set(m.id, { tripIndex, stopIndex });
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * 필터 변경 등으로 여정/스팟 수가 줄어들 때 인덱스를 안전한 범위로 클램프한다.
+ */
+export function clampRewindIndices(
+  trips: readonly TravelTrip[],
+  tripIndex: number,
+  stopIndex = 0,
+): { tripIndex: number; stopIndex: number } {
+  if (trips.length === 0) return { tripIndex: 0, stopIndex: 0 };
+  const safeTripIdx = Math.max(0, Math.min(trips.length - 1, Math.trunc(tripIndex)));
+  const stopsCount = trips[safeTripIdx]?.stops.length ?? 0;
+  const safeStopIdx =
+    stopsCount === 0 ? 0 : Math.max(0, Math.min(stopsCount - 1, Math.trunc(stopIndex)));
+  return { tripIndex: safeTripIdx, stopIndex: safeStopIdx };
 }
 
 export function formatDwellDurationMinutes(startAt: number, endAt: number): number {

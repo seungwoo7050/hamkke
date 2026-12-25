@@ -31,10 +31,15 @@ import Supercluster from "supercluster";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
-import { dateOnly } from "@/lib/datetime";
+import { momentYmd } from "@/lib/datetime";
 import { buildCurvedRouteSegments } from "@/lib/map-route";
 import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
-import { segmentTravelTrips } from "@/lib/travel-rewind";
+import {
+  buildMomentToTripStopMap,
+  clampRewindIndices,
+  segmentTravelTrips,
+} from "@/lib/travel-rewind";
+import { useMyTimeZone } from "./space-context";
 import {
   playShutterSound,
   playStampSound,
@@ -365,6 +370,7 @@ export function MomentMap({
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
+  const userTimeZone = useMyTimeZone();
   const isDark = usePrefersDark();
   const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
 
@@ -395,7 +401,7 @@ export function MomentMap({
   } | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const previewTouchStartX = useRef<number | null>(null);
-  const lastStampCityRef = useRef<string | null>(null);
+  const [lastStampCity, setLastStampCity] = useState<string | null>(null);
 
   const validPoints = useMemo(
     () => points.filter((p): p is ValidMapMoment => p.lat !== null && p.lng !== null),
@@ -405,27 +411,48 @@ export function MomentMap({
   const monthOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of validPoints) {
-      const ymd = dateOnly(p.takenAt ?? p.createdAt);
+      const ymd = momentYmd(
+        p.takenAt ?? p.createdAt,
+        p.takenAt ? (p.takenAtPrecision ?? "exact") : "exact",
+        userTimeZone,
+      );
       const key = `${ymd.y}-${String(ymd.m).padStart(2, "0")}`;
       if (!map.has(key)) {
         map.set(key, fmt.yearMonth(ymd.y, ymd.m));
       }
     }
     return [...map.entries()];
-  }, [validPoints, fmt]);
+  }, [validPoints, fmt, userTimeZone]);
 
   const filteredPoints = useMemo(() => {
     if (monthFilter === "all") return validPoints;
     return validPoints.filter((p) => {
-      const ymd = dateOnly(p.takenAt ?? p.createdAt);
+      const ymd = momentYmd(
+        p.takenAt ?? p.createdAt,
+        p.takenAt ? (p.takenAtPrecision ?? "exact") : "exact",
+        userTimeZone,
+      );
       return `${ymd.y}-${String(ymd.m).padStart(2, "0")}` === monthFilter;
     });
-  }, [validPoints, monthFilter]);
+  }, [validPoints, monthFilter, userTimeZone]);
 
   const pointById = useMemo(() => new Map(filteredPoints.map((p) => [p.id, p])), [filteredPoints]);
 
   const trips = useMemo(() => segmentTravelTrips(filteredPoints), [filteredPoints]);
-  const safeTripIndex = trips.length > 0 ? Math.min(rewindTripIndex, trips.length - 1) : 0;
+  const momentToTripStopMap = useMemo(() => buildMomentToTripStopMap(trips), [trips]);
+  const focusPoint = useMemo(
+    () => (focusMomentId ? (validPoints.find((p) => p.id === focusMomentId) ?? null) : null),
+    [focusMomentId, validPoints],
+  );
+  const derivedIdleTripIndex =
+    rewindPhase === "idle" && carouselState === null && focusPoint
+      ? (momentToTripStopMap.get(focusPoint.id)?.tripIndex ?? rewindTripIndex)
+      : rewindTripIndex;
+  const { tripIndex: safeTripIndex, stopIndex: safeStopIndex } = clampRewindIndices(
+    trips,
+    derivedIdleTripIndex,
+    rewindStopIndex,
+  );
   const activeTrip = trips[safeTripIndex] ?? null;
 
   const triggerArrivalEffects = useCallback(
@@ -437,8 +464,8 @@ export function MomentMap({
       if (rewindSound) playShutterSound();
 
       const city = stop.placeName?.trim() || trip.title?.trim() || null;
-      if (city && (forceStamp || city !== lastStampCityRef.current)) {
-        lastStampCityRef.current = city;
+      if (city && (forceStamp || city !== lastStampCity)) {
+        setLastStampCity(city);
         setStampInfo({
           key: `stamp-${tripIdx}-${stopIdx}-${Date.now()}`,
           placeName: city,
@@ -447,20 +474,26 @@ export function MomentMap({
         if (rewindSound) playStampSound();
       }
     },
-    [trips, rewindSound],
+    [trips, rewindSound, lastStampCity],
   );
 
-  const handleStartRewind = useCallback(() => {
-    if (!activeTrip || activeTrip.stops.length === 0) return;
-    lastStampCityRef.current = null;
-    setRewindStopIndex(0);
-    setRewindCardIndex(0);
-    setRewindInspectMomentId(null);
-    setRewindMapDrifted(false);
-    setRewindPhase("dwelling");
-    setRewindPlaying(true);
-    triggerArrivalEffects(safeTripIndex, 0, true);
-  }, [activeTrip, safeTripIndex, triggerArrivalEffects]);
+  const handleStartRewind = useCallback(
+    (tripIdxOverride?: number, startStopIdx = 0) => {
+      const clamped = clampRewindIndices(trips, tripIdxOverride ?? safeTripIndex, startStopIdx);
+      const targetTrip = trips[clamped.tripIndex];
+      if (!targetTrip || targetTrip.stops.length === 0) return;
+      setLastStampCity(null);
+      setRewindTripIndex(clamped.tripIndex);
+      setRewindStopIndex(clamped.stopIndex);
+      setRewindCardIndex(0);
+      setRewindInspectMomentId(null);
+      setRewindMapDrifted(false);
+      setRewindPhase("dwelling");
+      setRewindPlaying(true);
+      triggerArrivalEffects(clamped.tripIndex, clamped.stopIndex, true);
+    },
+    [trips, safeTripIndex, triggerArrivalEffects],
+  );
 
   const handleArriveStop = useCallback(
     (nextStopIdx: number) => {
@@ -517,7 +550,7 @@ export function MomentMap({
     setRewindInspectMomentId(null);
     setRewindMapDrifted(false);
     setStampInfo(null);
-    lastStampCityRef.current = null;
+    setLastStampCity(null);
   }, []);
 
   const handleTogglePlayRewind = useCallback(() => {
@@ -596,17 +629,22 @@ export function MomentMap({
     [filteredPoints],
   );
 
-  const focusPoint = useMemo(
-    () => (focusMomentId ? (validPoints.find((p) => p.id === focusMomentId) ?? null) : null),
-    [focusMomentId, validPoints],
-  );
-
   const defaultSelected = filteredPoints[filteredPoints.length - 1] ?? null;
   const activeCarousel =
     carouselState ??
     (focusPoint ? { items: [focusPoint], index: 0 } : null) ??
     (!previewDismissed && defaultSelected ? { items: [defaultSelected], index: 0 } : null);
   const activeItem = activeCarousel?.items[activeCarousel.index] ?? null;
+  const activeTripMatch = activeItem ? (momentToTripStopMap.get(activeItem.id) ?? null) : null;
+
+  const syncIdleTripForMoment = useCallback(
+    (momentId: string) => {
+      if (rewindPhase !== "idle") return;
+      const hit = momentToTripStopMap.get(momentId);
+      if (hit) setRewindTripIndex(hit.tripIndex);
+    },
+    [rewindPhase, momentToTripStopMap],
+  );
 
   const handleSelectSingle = useCallback(
     (momentId: string) => {
@@ -615,8 +653,9 @@ export function MomentMap({
       onFocusHandled?.();
       setPreviewDismissed(false);
       setCarouselState({ items: [found], index: 0 });
+      syncIdleTripForMoment(found.id);
     },
-    [pointById, onFocusHandled],
+    [pointById, onFocusHandled, syncIdleTripForMoment],
   );
 
   const handleSelectCluster = useCallback(
@@ -635,18 +674,24 @@ export function MomentMap({
         onFocusHandled?.();
         setPreviewDismissed(false);
         setCarouselState({ items: leafMoments, index: 0 });
+        syncIdleTripForMoment(leafMoments[0]!.id);
       }
     },
-    [clusterIndex, pointById, onFocusHandled],
+    [clusterIndex, pointById, onFocusHandled, syncIdleTripForMoment],
   );
 
-  const stepCarousel = useCallback((delta: number) => {
-    setCarouselState((prev) => {
-      if (!prev || prev.items.length <= 1) return prev;
-      const nextIdx = (prev.index + delta + prev.items.length) % prev.items.length;
-      return { ...prev, index: nextIdx };
-    });
-  }, []);
+  const stepCarousel = useCallback(
+    (delta: number) => {
+      setCarouselState((prev) => {
+        if (!prev || prev.items.length <= 1) return prev;
+        const nextIdx = (prev.index + delta + prev.items.length) % prev.items.length;
+        const nextItem = prev.items[nextIdx];
+        if (nextItem) syncIdleTripForMoment(nextItem.id);
+        return { ...prev, index: nextIdx };
+      });
+    },
+    [syncIdleTripForMoment],
+  );
 
   if (validPoints.length === 0) return null;
 
@@ -740,7 +785,7 @@ export function MomentMap({
           <RewindImperativeLayer
             trip={activeTrip}
             phase={rewindPhase}
-            stopIndex={rewindStopIndex}
+            stopIndex={safeStopIndex}
             isPlaying={rewindPlaying}
             speed={rewindSpeed}
             inspectMomentId={rewindInspectMomentId}
@@ -916,14 +961,34 @@ export function MomentMap({
                 )}
               </div>
 
-              <p className="text-muted-foreground mt-0.5 text-[11px]">
-                {fmt.ymd(dateOnly(activeItem.takenAt ?? activeItem.createdAt), { year: true })}
+              <p className="text-muted-foreground mt-0.5 text-[11px] tabular-nums">
+                {fmt.ymd(
+                  momentYmd(
+                    activeItem.takenAt ?? activeItem.createdAt,
+                    activeItem.takenAt ? (activeItem.takenAtPrecision ?? "exact") : "exact",
+                    userTimeZone,
+                  ),
+                  { year: true },
+                )}
               </p>
 
               {activeItem.caption && (
                 <p className="font-handwritten text-foreground mt-0.5 truncate text-base leading-tight">
                   {activeItem.caption}
                 </p>
+              )}
+
+              {activeTripMatch && filteredPoints.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
+                  }
+                  className="bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]"
+                >
+                  <Play className="text-primary size-2.5 fill-current" />
+                  <span>{t("mapRewindThisTrip")}</span>
+                </button>
               )}
             </div>
 
@@ -975,7 +1040,10 @@ export function MomentMap({
                     key={item.id}
                     type="button"
                     aria-label={item.caption ?? t("viewOriginal")}
-                    onClick={() => setCarouselState({ ...activeCarousel, index: idx })}
+                    onClick={() => {
+                      setCarouselState({ ...activeCarousel, index: idx });
+                      syncIdleTripForMoment(item.id);
+                    }}
                     className={cn(
                       "size-7 shrink-0 overflow-hidden rounded-md transition-all",
                       idx === activeCarousel.index
@@ -1016,6 +1084,7 @@ export function MomentMap({
         <RewindOverlay
           trips={trips}
           tripIndex={safeTripIndex}
+          timeZone={userTimeZone}
           onSelectTrip={(idx) => {
             setRewindTripIndex(idx);
             setRewindStopIndex(0);
@@ -1024,7 +1093,7 @@ export function MomentMap({
             setRewindMapDrifted(false);
           }}
           phase={rewindPhase}
-          stopIndex={rewindStopIndex}
+          stopIndex={safeStopIndex}
           cardIndex={rewindCardIndex}
           inspectMomentId={rewindInspectMomentId}
           mapDriftedAway={rewindMapDrifted}

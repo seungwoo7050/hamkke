@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import L, { latLngBounds } from "leaflet";
 import {
+  Check,
+  ChevronDown,
   Crosshair,
   Film,
   Maximize2,
@@ -21,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { MagneticScrubber } from "@/components/ui/magnetic-scrubber";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useFormat } from "@/i18n/use-format";
-import { dateOnly } from "@/lib/datetime";
+import { momentYmd } from "@/lib/datetime";
 import { distanceKm } from "@/lib/geo";
 import {
   SPRING_GENTLE,
@@ -598,21 +600,151 @@ function skyVignetteBackground(mood: SkyMood): string {
   return "radial-gradient(circle at 50% 18%, transparent 35%, color-mix(in srgb, var(--color-sky-night) 52%, transparent) 100%)";
 }
 
-function formatStampMonthYear(epochMs: number): string {
+function formatStampMonthYear(epochMs: number, timeZone: string): string {
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     year: "numeric",
+    timeZone,
   })
     .format(new Date(epochMs))
     .toUpperCase();
 }
 
-function formatClockHm(epochMs: number): string {
+function formatClockHm(epochMs: number, timeZone: string): string {
   return new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    timeZone,
   }).format(new Date(epochMs));
+}
+
+function TripSwitcherPopover({
+  trips,
+  tripIndex,
+  timeZone,
+  onSelectTrip,
+}: {
+  trips: TravelTrip[];
+  tripIndex: number;
+  timeZone: string;
+  onSelectTrip: (idx: number) => void;
+}) {
+  const t = useTranslations("moments");
+  const fmt = useFormat();
+  const reduced = useReducedMotionSafe();
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const activeTrip = trips[tripIndex] ?? trips[0];
+  const activeLabel = activeTrip?.title?.trim() || t("rewindTripDefault", { index: tripIndex + 1 });
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={t("rewindTripSelector")}
+        onClick={() => {
+          triggerLightHaptic();
+          setOpen((v) => !v);
+        }}
+        className="text-foreground bg-muted/75 hover:bg-muted inline-flex max-w-36 touch-manipulation items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all active:scale-[0.97]"
+      >
+        <span className="truncate">{activeLabel}</span>
+        <ChevronDown
+          className={cn("size-3 shrink-0 transition-transform duration-150", open && "rotate-180")}
+        />
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="listbox"
+            aria-label={t("rewindTripSelector")}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+            transition={SPRING_SNAPPY}
+            className="bg-background/94 border-border/80 chat-scrollbar absolute right-0 bottom-full z-20 mb-2 max-h-60 w-64 origin-bottom-right overflow-y-auto rounded-2xl border p-1.5 shadow-[0_12px_32px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl"
+          >
+            {trips.map((tr, idx) => {
+              const selected = idx === tripIndex;
+              const startYmd = momentYmd(new Date(tr.startAt), "exact", timeZone);
+              const endYmd = momentYmd(new Date(tr.endAt), "exact", timeZone);
+              const startStr = fmt.ymd(startYmd, { year: true });
+              const endStr = fmt.ymd(endYmd, { year: startYmd.y !== endYmd.y });
+              const dateRange =
+                startYmd.y === endYmd.y && startYmd.m === endYmd.m && startYmd.d === endYmd.d
+                  ? startStr
+                  : `${startStr} – ${endStr}`;
+              return (
+                <button
+                  key={tr.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => {
+                    triggerLightHaptic();
+                    onSelectTrip(idx);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full touch-manipulation items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors active:scale-[0.97]",
+                    selected ? "bg-muted text-foreground" : "text-foreground/85 hover:bg-muted/60",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "grid size-4 shrink-0 place-items-center rounded-full",
+                      selected ? "bg-primary text-primary-foreground" : "bg-muted",
+                    )}
+                  >
+                    {selected ? (
+                      <Check className="size-2.5" />
+                    ) : (
+                      <span className="bg-muted-foreground/45 size-1.5 rounded-full" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold">
+                      {tr.title?.trim() || t("rewindTripDefault", { index: idx + 1 })}
+                    </p>
+                    <p className="text-muted-foreground truncate text-[10px] tabular-nums">
+                      {dateRange} ·{" "}
+                      {t("rewindTripMeta", { stops: tr.stops.length, count: tr.momentCount })}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
 }
 
 function StopPolaroidCard({
@@ -620,6 +752,7 @@ function StopPolaroidCard({
   stopIdx,
   cardIndex,
   overrideMomentId,
+  timeZone,
   isPlaying,
   speed,
   onCardIndexChange,
@@ -631,6 +764,7 @@ function StopPolaroidCard({
   stopIdx: number;
   cardIndex: number;
   overrideMomentId?: string | null;
+  timeZone: string;
   isPlaying: boolean;
   speed: RewindSpeed;
   onCardIndexChange: (nextIdx: number) => void;
@@ -845,13 +979,24 @@ function StopPolaroidCard({
 
         <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
           <div className="min-w-0 flex-1">
-            <p className="text-foreground truncate text-xs font-semibold">
-              {stop.placeName ?? fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
-            </p>
-            <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
-              {activeMoment.caption?.trim() ||
-                fmt.ymd(dateOnly(new Date(stop.startAt)), { year: true })}
-            </p>
+            {(() => {
+              const stopPrec = stop.coverMoment.takenAt
+                ? (stop.coverMoment.takenAtPrecision ?? "exact")
+                : "exact";
+              const stopDateLabel = fmt.ymd(momentYmd(new Date(stop.startAt), stopPrec, timeZone), {
+                year: true,
+              });
+              return (
+                <>
+                  <p className="text-foreground truncate text-xs font-semibold">
+                    {stop.placeName ?? stopDateLabel}
+                  </p>
+                  <p className="font-handwritten text-muted-foreground truncate text-sm leading-tight">
+                    {activeMoment.caption?.trim() || stopDateLabel}
+                  </p>
+                </>
+              );
+            })()}
           </div>
           {stop.isTogether && (
             <span
@@ -871,6 +1016,7 @@ function StopPolaroidCard({
 export function RewindOverlay({
   trips,
   tripIndex,
+  timeZone,
   onSelectTrip,
   phase,
   stopIndex,
@@ -901,6 +1047,7 @@ export function RewindOverlay({
 }: {
   trips: TravelTrip[];
   tripIndex: number;
+  timeZone: string;
   onSelectTrip: (idx: number) => void;
   phase: RewindPhase;
   stopIndex: number;
@@ -1040,7 +1187,7 @@ export function RewindOverlay({
               fontWeight="600"
               letterSpacing="0.12em"
             >
-              {formatStampMonthYear(stampInfo.dateMs)}
+              {formatStampMonthYear(stampInfo.dateMs, timeZone)}
             </text>
           </svg>
         </div>
@@ -1151,6 +1298,7 @@ export function RewindOverlay({
                   stopIdx={stopIndex}
                   cardIndex={cardIndex}
                   overrideMomentId={!isPlaying ? inspectMomentId : null}
+                  timeZone={timeZone}
                   isPlaying={isPlaying}
                   speed={speed}
                   onCardIndexChange={onCardIndexChange}
@@ -1222,27 +1370,25 @@ export function RewindOverlay({
                   type="button"
                   onClick={onStart}
                   aria-label={t("rewindIdleLabel", { count: trip.stops.length })}
-                  className="bg-primary text-primary-foreground inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-transform active:scale-[0.97]"
+                  className="bg-primary text-primary-foreground inline-flex touch-manipulation items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-transform active:scale-[0.97]"
                 >
                   <Play className="size-3.5 fill-current" />
                   <span>{t("rewindStart")}</span>
-                  <span className="opacity-80">
-                    · {t("rewindStops", { count: trip.stops.length })}
+                  <span className="inline-flex items-center gap-1 tabular-nums opacity-85">
+                    <span>·</span>
+                    <RollingNumber value={trip.stops.length} />
+                    <span>
+                      {t("rewindStops", { count: trip.stops.length }).replace(/^\d+\s*/, "")}
+                    </span>
                   </span>
                 </button>
                 {trips.length >= 2 && (
-                  <select
-                    aria-label={t("rewindTripSelector")}
-                    value={tripIndex}
-                    onChange={(e) => onSelectTrip(Number(e.target.value))}
-                    className="text-foreground bg-muted/70 max-w-28 truncate rounded-full px-2.5 py-1.5 text-[11px] font-medium outline-none"
-                  >
-                    {trips.map((tr, idx) => (
-                      <option key={tr.id} value={idx}>
-                        {tr.title ?? t("rewindTripDefault", { index: idx + 1 })}
-                      </option>
-                    ))}
-                  </select>
+                  <TripSwitcherPopover
+                    trips={trips}
+                    tripIndex={tripIndex}
+                    timeZone={timeZone}
+                    onSelectTrip={onSelectTrip}
+                  />
                 )}
               </>
             ) : (
@@ -1332,8 +1478,9 @@ export function RewindOverlay({
                 {showStopInspectTray && activeStop && (
                   <div className="border-border/60 mt-0.5 flex flex-col gap-1.5 border-t pt-2">
                     <div className="text-muted-foreground flex items-center justify-between gap-2 px-0.5 text-[11px]">
-                      <span className="truncate">
-                        {formatClockHm(activeStop.startAt)} – {formatClockHm(activeStop.endAt)}
+                      <span className="truncate tabular-nums">
+                        {formatClockHm(activeStop.startAt, timeZone)} –{" "}
+                        {formatClockHm(activeStop.endAt, timeZone)}
                         {dwellMinutes > 0 &&
                           ` · ${t("rewindDwellMinutes", { minutes: dwellMinutes })}`}
                         {" · "}

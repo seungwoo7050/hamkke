@@ -464,6 +464,8 @@
     "rewindScrubber": "Scrub trip stops",
     "rewindTripSelector": "Choose trip",
     "rewindTripDefault": "Trip {index}",
+    "rewindTripMeta": "{stops, plural, one {# stop} other {# stops}} · {count}",
+    "mapRewindThisTrip": "Rewind this trip",
     "rewindTogether": "Together",
     "rewindRecapTitle": "Our trip recap",
     "rewindRecapDistance": "Distance",
