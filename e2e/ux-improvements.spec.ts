@@ -335,6 +335,7 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   const mapEl = page.locator(".hamkke-map").first();
   await expect(mapEl).toBeVisible();
   await expect(mapEl.locator(".leaflet-control-zoom")).toBeVisible();
+  await expect(page.getByRole("button", { name: "원본 보기" })).toHaveCount(0);
   const box = await mapEl.boundingBox();
   expect(box).not.toBeNull();
 
@@ -344,6 +345,7 @@ test("채팅 + 팝오버·멀티라인 입력, 기념일 연도 드롭다운·�
   await page.getByRole("button", { name: "지도 닫기" }).click();
   await expect(page.getByRole("button", { name: "지도 크게 보기" })).toBeVisible();
 
+  await mapEl.locator(".leaflet-marker-icon").first().click();
   await page.getByRole("button", { name: "원본 보기" }).click();
   await expect(page.getByRole("dialog", { name: "미디어 원본 보기" })).toBeVisible();
   const lightboxOnTop = await page.evaluate(
