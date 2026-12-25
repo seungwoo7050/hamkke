@@ -357,6 +357,12 @@
   background: var(--muted);
   color: var(--foreground);
 }
+.hamkke-atlas-fullscreen .leaflet-top {
+  padding-top: env(safe-area-inset-top);
+}
+.hamkke-atlas-fullscreen .leaflet-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
 @media (prefers-color-scheme: dark) {
   .hamkke-map:not(.hamkke-atlas) .leaflet-tile-pane {
     filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.5);

@@ -36,6 +36,13 @@ import { momentYmd } from "@/lib/datetime";
 import { buildCurvedRouteSegments } from "@/lib/map-route";
 import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
 import {
+  isClusterPinSelected,
+  resolveActiveCarousel,
+  resolveInitialFocusId,
+  shouldHandleMapSpaceShortcut,
+  shouldRenderStaticMapLayers,
+} from "@/lib/moment-map-state";
+import {
   buildMomentToTripStopMap,
   clampRewindIndices,
   segmentTravelTrips,
@@ -189,26 +196,43 @@ const MemoMarker = memo(function MemoMarker({
   icon: L.DivIcon;
   onClick: () => void;
 }) {
-  return <Marker position={position} icon={icon} eventHandlers={{ click: onClick }} />;
+  return (
+    <Marker
+      position={position}
+      icon={icon}
+      eventHandlers={{
+        click: (e) => {
+          L.DomEvent.stopPropagation(e);
+          onClick();
+        },
+      }}
+    />
+  );
 });
 
 function MapController({
   bounds,
   fallbackCenter,
+  initialCamera,
   fitNonce,
   focusPoint,
+  isRewindActive,
   onViewportChange,
+  onMapClick,
 }: {
   bounds: LatLngBoundsExpression | null;
   fallbackCenter: [number, number];
+  initialCamera: { center: [number, number]; zoom: number } | null;
   fitNonce: number;
   focusPoint: ValidMapMoment | null;
+  isRewindActive: boolean;
   onViewportChange: (bbox: [number, number, number, number], zoom: number) => void;
+  onMapClick: () => void;
 }) {
   const map = useMap();
   const initialFitDoneRef = useRef(false);
   const lastFitNonceRef = useRef(fitNonce);
-  const lastFocusIdRef = useRef<string | null>(null);
+  const lastFocusIdRef = useRef<string | null>(resolveInitialFocusId(initialCamera, focusPoint));
 
   const emitViewport = useCallback(() => {
     const b = map.getBounds().pad(0.15);
@@ -221,6 +245,7 @@ function MapController({
   useMapEvents({
     moveend: emitViewport,
     zoomend: emitViewport,
+    click: onMapClick,
   });
 
   useEffect(() => {
@@ -229,21 +254,30 @@ function MapController({
   }, [map, emitViewport]);
 
   useEffect(() => {
-    if (initialFitDoneRef.current && lastFitNonceRef.current === fitNonce) return;
+    const isExplicitRefit = initialFitDoneRef.current && lastFitNonceRef.current !== fitNonce;
+    if (initialFitDoneRef.current && !isExplicitRefit) return;
     initialFitDoneRef.current = true;
     lastFitNonceRef.current = fitNonce;
+    if (!isExplicitRefit && initialCamera) {
+      map.setView(initialCamera.center, initialCamera.zoom, { animate: false });
+      return;
+    }
     if (bounds) {
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: fitNonce > 0 });
     } else {
       map.setView(fallbackCenter, 13);
     }
-  }, [map, bounds, fallbackCenter, fitNonce]);
+  }, [map, bounds, fallbackCenter, initialCamera, fitNonce]);
 
   useEffect(() => {
-    if (!focusPoint || lastFocusIdRef.current === focusPoint.id) return;
+    if (!focusPoint) {
+      lastFocusIdRef.current = null;
+      return;
+    }
+    if (isRewindActive || lastFocusIdRef.current === focusPoint.id) return;
     lastFocusIdRef.current = focusPoint.id;
     map.flyTo([focusPoint.lat, focusPoint.lng], Math.max(map.getZoom(), 15), { duration: 0.45 });
-  }, [map, focusPoint]);
+  }, [map, focusPoint, isRewindActive]);
 
   return null;
 }
@@ -252,28 +286,36 @@ function AtlasViewportLayer({
   index,
   pointById,
   selectedId,
+  selectedClusterId,
+  hideMarkers,
   routeStartId,
   routeEndId,
   showRoute,
   bounds,
   fallbackCenter,
+  initialCamera,
   fitNonce,
   focusPoint,
   onSelectCluster,
   onSelectSingle,
+  onMapClick,
 }: {
   index: Supercluster<PointProps, ClusterProps>;
   pointById: Map<string, ValidMapMoment>;
   selectedId: string | null;
+  selectedClusterId: number | null;
+  hideMarkers: boolean;
   routeStartId: string | null;
   routeEndId: string | null;
   showRoute: boolean;
   bounds: LatLngBoundsExpression | null;
   fallbackCenter: [number, number];
+  initialCamera: { center: [number, number]; zoom: number } | null;
   fitNonce: number;
   focusPoint: ValidMapMoment | null;
   onSelectCluster: (clusterId: number, lat: number, lng: number, zoom: number) => void;
   onSelectSingle: (momentId: string) => void;
+  onMapClick: () => void;
 }) {
   const [viewport, setViewport] = useState<{
     bbox: [number, number, number, number];
@@ -291,65 +333,77 @@ function AtlasViewportLayer({
   );
 
   const clusters = useMemo(() => {
+    if (hideMarkers) return [];
     const raw = index.getClusters(viewport.bbox, viewport.zoom);
     return raw.slice(0, MAX_RENDERED_MARKERS);
-  }, [index, viewport]);
+  }, [hideMarkers, index, viewport]);
 
   return (
     <>
       <MapController
         bounds={bounds}
         fallbackCenter={fallbackCenter}
+        initialCamera={initialCamera}
         fitNonce={fitNonce}
         focusPoint={focusPoint}
+        isRewindActive={hideMarkers}
         onViewportChange={handleViewportChange}
+        onMapClick={onMapClick}
       />
-      {clusters.map((feature) => {
-        const [lng, lat] = feature.geometry.coordinates as [number, number];
-        const props = feature.properties;
+      {!hideMarkers &&
+        clusters.map((feature) => {
+          const [lng, lat] = feature.geometry.coordinates as [number, number];
+          const props = feature.properties;
 
-        if (props.cluster === true) {
-          const icon = getClusterPinIcon(
-            props.coverThumb,
-            props.secondThumb,
-            props.coverKind,
-            props.point_count,
-            false,
+          if (props.cluster === true) {
+            const clusterSelected = isClusterPinSelected({
+              clusterId: props.cluster_id,
+              selectedClusterId,
+              selectedMomentId: selectedId,
+              getLeafMomentIds: () =>
+                index.getLeaves(props.cluster_id, 50).map((leaf) => leaf.properties.momentId),
+            });
+            const icon = getClusterPinIcon(
+              props.coverThumb,
+              props.secondThumb,
+              props.coverKind,
+              props.point_count,
+              clusterSelected,
+            );
+            return (
+              <MemoMarker
+                key={`cluster-${props.cluster_id}`}
+                position={[lat, lng]}
+                icon={icon}
+                onClick={() => onSelectCluster(props.cluster_id, lat, lng, viewport.zoom)}
+              />
+            );
+          }
+
+          const moment = pointById.get(props.momentId);
+          if (!moment) return null;
+          const routeRole = showRoute
+            ? moment.id === routeStartId
+              ? "start"
+              : moment.id === routeEndId
+                ? "end"
+                : undefined
+            : undefined;
+          const icon = getSinglePinIcon(
+            props.thumb,
+            props.mediaKind,
+            selectedId === moment.id,
+            routeRole,
           );
           return (
             <MemoMarker
-              key={`cluster-${props.cluster_id}`}
+              key={moment.id}
               position={[lat, lng]}
               icon={icon}
-              onClick={() => onSelectCluster(props.cluster_id, lat, lng, viewport.zoom)}
+              onClick={() => onSelectSingle(moment.id)}
             />
           );
-        }
-
-        const moment = pointById.get(props.momentId);
-        if (!moment) return null;
-        const routeRole = showRoute
-          ? moment.id === routeStartId
-            ? "start"
-            : moment.id === routeEndId
-              ? "end"
-              : undefined
-          : undefined;
-        const icon = getSinglePinIcon(
-          props.thumb,
-          props.mediaKind,
-          selectedId === moment.id,
-          routeRole,
-        );
-        return (
-          <MemoMarker
-            key={moment.id}
-            position={[lat, lng]}
-            icon={icon}
-            onClick={() => onSelectSingle(moment.id)}
-          />
-        );
-      })}
+        })}
     </>
   );
 }
@@ -383,7 +437,11 @@ export function MomentMap({
   const [showRoute, setShowRoute] = useState(false);
   const [monthFilter, setMonthFilter] = useState<string>("all");
   const [fitNonce, setFitNonce] = useState(0);
-  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const [savedCamera, setSavedCamera] = useState<{
+    center: [number, number];
+    zoom: number;
+  } | null>(null);
+  const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
   const [carouselState, setCarouselState] = useState<{
     items: ValidMapMoment[];
     index: number;
@@ -407,6 +465,7 @@ export function MomentMap({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const atlasContainerRef = useRef<HTMLDivElement | null>(null);
   const previewTouchStartX = useRef<number | null>(null);
+  const rewindLegProgressRef = useRef<{ key: string; progress: number }>({ key: "", progress: 0 });
   const [lastStampCity, setLastStampCity] = useState<string | null>(null);
 
   const validPoints = useMemo(
@@ -447,8 +506,8 @@ export function MomentMap({
   const trips = useMemo(() => segmentTravelTrips(filteredPoints), [filteredPoints]);
   const momentToTripStopMap = useMemo(() => buildMomentToTripStopMap(trips), [trips]);
   const focusPoint = useMemo(
-    () => (focusMomentId ? (validPoints.find((p) => p.id === focusMomentId) ?? null) : null),
-    [focusMomentId, validPoints],
+    () => (focusMomentId ? (filteredPoints.find((p) => p.id === focusMomentId) ?? null) : null),
+    [focusMomentId, filteredPoints],
   );
   const derivedIdleTripIndex =
     rewindPhase === "idle" && carouselState === null && focusPoint
@@ -549,6 +608,7 @@ export function MomentMap({
   );
 
   const handleCloseRewind = useCallback(() => {
+    rewindLegProgressRef.current = { key: "", progress: 0 };
     setRewindPlaying(false);
     setRewindPhase("idle");
     setRewindStopIndex(0);
@@ -635,16 +695,43 @@ export function MomentMap({
     [filteredPoints],
   );
 
-  const defaultSelected = filteredPoints[filteredPoints.length - 1] ?? null;
   const activeCarousel = useMemo(
-    () =>
-      carouselState ??
-      (focusPoint ? { items: [focusPoint], index: 0 } : null) ??
-      (!previewDismissed && defaultSelected ? { items: [defaultSelected], index: 0 } : null),
-    [carouselState, focusPoint, previewDismissed, defaultSelected],
+    () => resolveActiveCarousel(carouselState, pointById, focusPoint),
+    [carouselState, pointById, focusPoint],
   );
   const activeItem = activeCarousel?.items[activeCarousel.index] ?? null;
   const activeTripMatch = activeItem ? (momentToTripStopMap.get(activeItem.id) ?? null) : null;
+  const showStaticLayers = shouldRenderStaticMapLayers(rewindPhase);
+
+  const handleDismissPreview = useCallback(() => {
+    onFocusHandled?.();
+    setCarouselState(null);
+    setSelectedClusterId(null);
+  }, [onFocusHandled]);
+
+  const handleToggleExpanded = useCallback((nextExpanded: boolean) => {
+    const map = mapInstanceRef.current;
+    if (map) {
+      const c = map.getCenter();
+      setSavedCamera({ center: [c.lat, c.lng], zoom: map.getZoom() });
+    }
+    setExpanded(nextExpanded);
+  }, []);
+
+  const handleMonthFilterChange = useCallback(
+    (nextMonth: string) => {
+      setMonthFilter(nextMonth);
+      setCarouselState(null);
+      setSelectedClusterId(null);
+      onFocusHandled?.();
+      if (rewindPhase !== "idle") {
+        handleCloseRewind();
+      }
+      setSavedCamera(null);
+      setFitNonce((n) => n + 1);
+    },
+    [onFocusHandled, rewindPhase, handleCloseRewind],
+  );
 
   const syncIdleTripForMoment = useCallback(
     (momentId: string) => {
@@ -660,7 +747,7 @@ export function MomentMap({
       const found = pointById.get(momentId);
       if (!found) return;
       onFocusHandled?.();
-      setPreviewDismissed(false);
+      setSelectedClusterId(null);
       setCarouselState({ items: [found], index: 0 });
       syncIdleTripForMoment(found.id);
     },
@@ -681,7 +768,7 @@ export function MomentMap({
         .filter((m): m is ValidMapMoment => Boolean(m));
       if (leafMoments.length > 0) {
         onFocusHandled?.();
-        setPreviewDismissed(false);
+        setSelectedClusterId(clusterId);
         setCarouselState({ items: leafMoments, index: 0 });
         syncIdleTripForMoment(leafMoments[0]!.id);
       }
@@ -720,6 +807,7 @@ export function MomentMap({
       }
 
       if (e.key === " ") {
+        if (!shouldHandleMapSpaceShortcut({ expanded, rewindPhase })) return;
         if (trips.length === 0 || filteredPoints.length < 2) return;
         e.preventDefault();
         if (rewindPhase === "idle" || rewindPhase === "recap") {
@@ -774,9 +862,7 @@ export function MomentMap({
           handleCloseRewind();
         } else if (activeItem && activeCarousel) {
           e.preventDefault();
-          onFocusHandled?.();
-          setPreviewDismissed(true);
-          setCarouselState(null);
+          handleDismissPreview();
         }
       }
     };
@@ -801,7 +887,7 @@ export function MomentMap({
     stepCarousel,
     onOpenMoment,
     handleCloseRewind,
-    onFocusHandled,
+    handleDismissPreview,
   ]);
 
   if (validPoints.length === 0) return null;
@@ -809,477 +895,558 @@ export function MomentMap({
   const routeStartId = filteredPoints[0]?.id ?? null;
   const routeEndId = filteredPoints[filteredPoints.length - 1]?.id ?? null;
 
-  const renderAtlasCanvas = (isFullscreen: boolean) => (
-    <div
-      ref={atlasContainerRef}
-      tabIndex={0}
-      className={cn(
-        "group/atlas relative w-full overflow-hidden outline-none",
-        isFullscreen
-          ? "h-full"
-          : "shadow-soft h-[400px] max-h-[56svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
-      )}
-    >
-      <MapContainer
-        ref={mapInstanceRef}
-        preferCanvas
-        center={fallbackCenter}
-        zoom={13}
-        scrollWheelZoom
-        className="hamkke-map hamkke-atlas size-full"
-        zoomControl={false}
-        attributionControl={false}
-        minZoom={1}
-        worldCopyJump
+  const renderAtlasCanvas = (isFullscreen: boolean) => {
+    const showMonthFilter = (showRoute || isFullscreen) && monthOptions.length > 1;
+    return (
+      <div
+        ref={atlasContainerRef}
+        tabIndex={0}
+        className={cn(
+          "group/atlas relative w-full overflow-hidden outline-none",
+          isFullscreen
+            ? "h-full"
+            : "shadow-soft h-[400px] max-h-[56svh] rounded-2xl ring-1 ring-black/8 dark:ring-white/10",
+        )}
       >
-        <TileLayer
-          key={isDark ? "dark" : "light"}
-          attribution={tileConfig.attribution}
-          url={tileConfig.url}
-          maxZoom={tileConfig.maxZoom}
-          maxNativeZoom={tileConfig.maxNativeZoom}
-        />
-        {tileConfig.labelUrl && (
+        <MapContainer
+          ref={mapInstanceRef}
+          preferCanvas
+          center={savedCamera?.center ?? fallbackCenter}
+          zoom={savedCamera?.zoom ?? 13}
+          scrollWheelZoom
+          className={cn(
+            "hamkke-map hamkke-atlas size-full",
+            isFullscreen && "hamkke-atlas-fullscreen",
+          )}
+          zoomControl={false}
+          attributionControl={false}
+          minZoom={1}
+          worldCopyJump
+        >
           <TileLayer
-            key={isDark ? "dark-ref" : "light-ref"}
-            url={tileConfig.labelUrl}
+            key={isDark ? "dark" : "light"}
+            attribution={tileConfig.attribution}
+            url={tileConfig.url}
             maxZoom={tileConfig.maxZoom}
             maxNativeZoom={tileConfig.maxNativeZoom}
-            zIndex={2}
           />
-        )}
-        <ZoomControl position="topright" />
-        <AttributionControl position="bottomright" prefix={false} />
-
-        {showRoute &&
-          curvedRouteSegments.map((seg, idx) => (
-            <Polyline
-              key={`glow-${idx}`}
-              positions={seg}
-              pathOptions={{
-                color: "#f2653a",
-                weight: 6,
-                opacity: 0.18,
-                lineCap: "round",
-              }}
+          {tileConfig.labelUrl && (
+            <TileLayer
+              key={isDark ? "dark-ref" : "light-ref"}
+              url={tileConfig.labelUrl}
+              maxZoom={tileConfig.maxZoom}
+              maxNativeZoom={tileConfig.maxNativeZoom}
+              zIndex={2}
             />
-          ))}
-        {showRoute &&
-          curvedRouteSegments.map((seg, idx) => (
-            <Polyline
-              key={`arc-${idx}`}
-              positions={seg}
-              pathOptions={{
-                color: "#f2653a",
-                weight: 2.25,
-                opacity: 0.9,
-                dashArray: "2 7",
-                lineCap: "round",
-              }}
-            />
-          ))}
-
-        <AtlasViewportLayer
-          index={clusterIndex}
-          pointById={pointById}
-          selectedId={activeItem?.id ?? null}
-          routeStartId={routeStartId}
-          routeEndId={routeEndId}
-          showRoute={showRoute}
-          bounds={bounds}
-          fallbackCenter={fallbackCenter}
-          fitNonce={fitNonce}
-          focusPoint={focusPoint}
-          onSelectCluster={handleSelectCluster}
-          onSelectSingle={handleSelectSingle}
-        />
-
-        {activeTrip && rewindPhase !== "idle" && (
-          <RewindImperativeLayer
-            trip={activeTrip}
-            phase={rewindPhase}
-            stopIndex={safeStopIndex}
-            isPlaying={rewindPlaying}
-            speed={rewindSpeed}
-            inspectMomentId={rewindInspectMomentId}
-            recenterNonce={rewindRecenterNonce}
-            onArriveStop={handleArriveStop}
-            onAdvanceLeg={handleAdvanceLeg}
-            onFinishTrip={handleFinishTrip}
-            onInspectStop={handleInspectStop}
-            onSelectInspectMoment={setRewindInspectMomentId}
-            onMapDriftChange={setRewindMapDrifted}
-            onUserInterrupt={() => setRewindPlaying(false)}
-          />
-        )}
-      </MapContainer>
-
-      {/* 상단 플로팅 필 + 필터 컨트롤 */}
-      <div
-        className={cn(
-          "pointer-events-none absolute inset-x-3 top-3 z-[400] flex flex-col gap-1.5 pr-10",
-          isFullscreen && "pt-[env(safe-area-inset-top)]",
-        )}
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="bg-background/90 border-border/80 shadow-soft text-foreground pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium backdrop-blur-md">
-            <MapPin className="text-primary size-3.5 shrink-0" />
-            {t("mapSummary", { places: distinctPlaceCount, count: filteredPoints.length })}
-          </span>
-
-          {filteredPoints.length >= 2 && (
-            <button
-              type="button"
-              onClick={() => setShowRoute((v) => !v)}
-              className={cn(
-                "duration-fast ease-standard shadow-soft pointer-events-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium backdrop-blur-md transition-colors",
-                showRoute
-                  ? "bg-primary text-primary-foreground border-primary font-semibold"
-                  : "bg-background/90 text-foreground border-border/80 hover:bg-muted",
-              )}
-            >
-              <Route className="size-3.5" />
-              {showRoute ? t("hideRoute") : t("showRoute")}
-            </button>
           )}
+          <ZoomControl position="topright" />
+          <AttributionControl position="bottomright" prefix={false} />
 
-          <button
-            type="button"
-            aria-label={t("mapFitAll")}
-            onClick={() => {
-              onFocusHandled?.();
-              setFitNonce((n) => n + 1);
-            }}
-            className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted pointer-events-auto grid size-7 place-items-center rounded-full border backdrop-blur-md"
-          >
-            <LocateFixed className="size-3.5" />
-          </button>
-
-          <button
-            type="button"
-            aria-label={isFullscreen ? t("mapCollapse") : t("mapExpand")}
-            onClick={() => setExpanded((v) => !v)}
-            className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted pointer-events-auto grid size-7 place-items-center rounded-full border backdrop-blur-md"
-          >
-            {isFullscreen ? <X className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-          </button>
-        </div>
-
-        {(showRoute || isFullscreen) && monthOptions.length > 1 && (
-          <div className="chat-scrollbar pointer-events-auto flex items-center gap-1 overflow-x-auto pb-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setMonthFilter("all");
-                setFitNonce((n) => n + 1);
-              }}
-              className={cn(
-                "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
-                monthFilter === "all"
-                  ? "bg-primary text-primary-foreground border-primary font-semibold"
-                  : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
-              )}
-            >
-              {t("mapFilterAll")}
-            </button>
-            {monthOptions.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setMonthFilter(key);
-                  setFitNonce((n) => n + 1);
+          {showStaticLayers &&
+            showRoute &&
+            curvedRouteSegments.map((seg, idx) => (
+              <Polyline
+                key={`glow-${idx}`}
+                positions={seg}
+                pathOptions={{
+                  color: "#f2653a",
+                  weight: 6,
+                  opacity: 0.18,
+                  lineCap: "round",
                 }}
-                className={cn(
-                  "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
-                  monthFilter === key
-                    ? "bg-primary text-primary-foreground border-primary font-semibold"
-                    : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
-                )}
-              >
-                {label}
-              </button>
+              />
             ))}
-          </div>
-        )}
-      </div>
+          {showStaticLayers &&
+            showRoute &&
+            curvedRouteSegments.map((seg, idx) => (
+              <Polyline
+                key={`arc-${idx}`}
+                positions={seg}
+                pathOptions={{
+                  color: "#f2653a",
+                  weight: 2.25,
+                  opacity: 0.9,
+                  dashArray: "2 7",
+                  lineCap: "round",
+                }}
+              />
+            ))}
 
-      {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 (데스크톱은 대형 팝오버 카드) */}
-      {rewindPhase === "idle" && activeItem && activeCarousel && (
+          <AtlasViewportLayer
+            index={clusterIndex}
+            pointById={pointById}
+            selectedId={activeItem?.id ?? null}
+            selectedClusterId={selectedClusterId}
+            hideMarkers={!showStaticLayers}
+            routeStartId={routeStartId}
+            routeEndId={routeEndId}
+            showRoute={showStaticLayers && showRoute}
+            bounds={bounds}
+            fallbackCenter={fallbackCenter}
+            initialCamera={savedCamera}
+            fitNonce={fitNonce}
+            focusPoint={focusPoint}
+            onSelectCluster={handleSelectCluster}
+            onSelectSingle={handleSelectSingle}
+            onMapClick={() => {
+              if (showStaticLayers) handleDismissPreview();
+            }}
+          />
+
+          {activeTrip && rewindPhase !== "idle" && (
+            <RewindImperativeLayer
+              trip={activeTrip}
+              phase={rewindPhase}
+              stopIndex={safeStopIndex}
+              isPlaying={rewindPlaying}
+              speed={rewindSpeed}
+              inspectMomentId={rewindInspectMomentId}
+              recenterNonce={rewindRecenterNonce}
+              preserveInitialCamera={savedCamera !== null}
+              legProgressRef={rewindLegProgressRef}
+              onArriveStop={handleArriveStop}
+              onAdvanceLeg={handleAdvanceLeg}
+              onFinishTrip={handleFinishTrip}
+              onInspectStop={handleInspectStop}
+              onSelectInspectMoment={setRewindInspectMomentId}
+              onMapDriftChange={setRewindMapDrifted}
+              onUserInterrupt={() => setRewindPlaying(false)}
+            />
+          )}
+        </MapContainer>
+
+        {/* 상단 플로팅 필 + 필터 컨트롤 */}
         <div
           className={cn(
-            "bg-background/92 border-border/80 absolute inset-x-3 bottom-3 z-[400] rounded-2xl border p-2 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl md:right-auto md:bottom-4 md:left-4 md:w-80 md:p-1.5",
+            "pointer-events-none absolute inset-x-3 top-3 z-[400] flex flex-col gap-1.5 pr-10",
+            isFullscreen && "pt-[env(safe-area-inset-top)]",
           )}
-          onTouchStart={(e) => {
-            previewTouchStartX.current = e.touches[0]?.clientX ?? null;
-          }}
-          onTouchEnd={(e) => {
-            if (previewTouchStartX.current === null || activeCarousel.items.length <= 1) return;
-            const endX = e.changedTouches[0]?.clientX ?? previewTouchStartX.current;
-            const dx = endX - previewTouchStartX.current;
-            previewTouchStartX.current = null;
-            if (dx > 40) stepCarousel(-1);
-            else if (dx < -40) stepCarousel(1);
-          }}
         >
-          <div className="flex items-center gap-3 md:flex-col md:items-stretch md:gap-0">
-            <button
-              type="button"
-              onClick={() =>
-                onOpenMoment(
-                  activeItem.id,
-                  activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
-                )
-              }
-              aria-label={activeItem.caption?.trim() || t("altDefault")}
-              className="bg-muted group/hero relative size-16 shrink-0 touch-manipulation overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset active:scale-[0.98] md:aspect-[4/3] md:h-auto md:w-full md:rounded-[10px] dark:ring-white/12"
+          <div className="flex flex-nowrap items-center gap-1.5">
+            <div
+              className={cn(
+                "chat-scrollbar pointer-events-auto flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto",
+                isFullscreen && "sm:flex-wrap sm:overflow-visible",
+              )}
             >
-              {activeItem.thumbUrl || activeItem.mediaKind === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={activeItem.thumbUrl ?? activeItem.mediaUrl}
-                  alt={activeItem.caption ?? t("altDefault")}
-                  decoding="async"
-                  className="size-full object-cover transition-transform duration-300 md:group-hover/hero:scale-[1.03]"
-                />
-              ) : (
-                <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
-                  <Film className="size-5 opacity-80" />
-                </span>
-              )}
-              {activeItem.mediaKind === "video" && (
-                <span className="absolute right-1 bottom-1 grid size-5 place-items-center rounded-full bg-zinc-900/70 text-zinc-50 md:right-2 md:bottom-2 md:size-6">
-                  <Play className="ml-0.5 size-2.5 fill-current md:size-3" />
-                </span>
-              )}
               <span
-                aria-hidden
-                className="pointer-events-none absolute top-2 right-2 hidden size-7 place-items-center rounded-full bg-zinc-900/55 text-zinc-50 opacity-0 backdrop-blur-md transition-opacity md:grid md:group-hover/hero:opacity-100"
+                className={cn(
+                  "bg-background/90 border-border/80 shadow-soft text-foreground inline-flex shrink-0 items-center gap-1 rounded-full border font-medium whitespace-nowrap backdrop-blur-md",
+                  isFullscreen ? "gap-1.5 px-3 py-1 text-xs" : "px-2.5 py-1 text-[11px]",
+                )}
               >
-                <Maximize2 className="size-3.5" />
+                <MapPin className="text-primary size-3.5 shrink-0" />
+                {t("mapSummary", { places: distinctPlaceCount, count: filteredPoints.length })}
               </span>
-            </button>
 
-            <div className="min-w-0 flex-1 md:p-2 md:pt-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-foreground flex min-w-0 items-center gap-1 truncate text-xs font-semibold">
-                  <MapPin className="text-ember size-3.5 shrink-0" />
-                  <span className="truncate">
-                    {activeItem.placeName?.trim() ||
-                      `${activeItem.lat.toFixed(4)}, ${activeItem.lng.toFixed(4)}`}
-                  </span>
-                </p>
-                {activeCarousel.items.length > 1 && (
-                  <span className="text-muted-foreground shrink-0 text-[11px] font-semibold tabular-nums">
-                    {t("mapClusterCounter", {
-                      current: activeCarousel.index + 1,
-                      total: activeCarousel.items.length,
-                    })}
-                  </span>
-                )}
-              </div>
-
-              <p className="text-muted-foreground mt-0.5 text-[11px] tabular-nums">
-                {fmt.ymd(
-                  momentYmd(
-                    activeItem.takenAt ?? activeItem.createdAt,
-                    activeItem.takenAt ? (activeItem.takenAtPrecision ?? "exact") : "exact",
-                    userTimeZone,
-                  ),
-                  { year: true },
-                )}
-              </p>
-
-              {activeItem.caption && (
-                <p className="font-handwritten text-foreground mt-0.5 truncate text-base leading-tight md:line-clamp-2 md:whitespace-normal">
-                  {activeItem.caption}
-                </p>
+              {showStaticLayers && filteredPoints.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowRoute((v) => !v)}
+                  className={cn(
+                    "duration-fast ease-standard shadow-soft inline-flex shrink-0 items-center gap-1 rounded-full border font-medium whitespace-nowrap backdrop-blur-md transition-colors",
+                    isFullscreen ? "px-2.5 py-1 text-xs" : "px-2 py-1 text-[11px]",
+                    showRoute
+                      ? "bg-primary text-primary-foreground border-primary font-semibold"
+                      : "bg-background/90 text-foreground border-border/80 hover:bg-muted",
+                  )}
+                >
+                  <Route className="size-3.5 shrink-0" />
+                  {showRoute ? t("hideRoute") : t("showRoute")}
+                </button>
               )}
 
-              {activeTripMatch && filteredPoints.length >= 2 && (
+              {showStaticLayers && trips.length > 0 && filteredPoints.length >= 2 && (
                 <button
                   type="button"
                   onClick={() =>
-                    handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
+                    handleStartRewind(
+                      activeTripMatch?.tripIndex ?? safeTripIndex,
+                      activeTripMatch?.stopIndex ?? 0,
+                    )
                   }
-                  className="bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97] md:px-2.5 md:py-1"
+                  aria-label={t("rewindIdleLabel", { count: activeTrip?.stops.length ?? 0 })}
+                  className={cn(
+                    "duration-fast ease-standard bg-primary text-primary-foreground border-primary shadow-soft inline-flex shrink-0 touch-manipulation items-center gap-1 rounded-full border font-semibold whitespace-nowrap backdrop-blur-md transition-transform active:scale-[0.97]",
+                    isFullscreen ? "px-2.5 py-1 text-xs" : "px-2 py-1 text-[11px]",
+                  )}
                 >
-                  <Play className="text-primary size-2.5 fill-current" />
-                  <span>{t("mapRewindThisTrip")}</span>
+                  <Play className="size-3 shrink-0 fill-current" />
+                  <span>{t("rewindStart")}</span>
                 </button>
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-0.5 md:justify-between md:border-t md:border-black/6 md:px-2 md:pt-1.5 md:pb-1 dark:md:border-white/10">
-              <Button
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+              <button
                 type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("viewOriginal")}
-                className="md:h-7 md:w-auto md:gap-1 md:px-2"
+                aria-label={t("mapFitAll")}
+                onClick={() => {
+                  setSavedCamera(null);
+                  onFocusHandled?.();
+                  setFitNonce((n) => n + 1);
+                }}
+                className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted grid size-7 shrink-0 place-items-center rounded-full border backdrop-blur-md"
+              >
+                <LocateFixed className="size-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={isFullscreen ? t("mapCollapse") : t("mapExpand")}
+                onClick={() => handleToggleExpanded(!expanded)}
+                className="bg-background/90 border-border/80 shadow-soft text-foreground hover:bg-muted grid size-7 shrink-0 place-items-center rounded-full border backdrop-blur-md"
+              >
+                {isFullscreen ? <X className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          {showMonthFilter && (
+            <div className="chat-scrollbar pointer-events-auto flex items-center gap-1 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => handleMonthFilterChange("all")}
+                className={cn(
+                  "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
+                  monthFilter === "all"
+                    ? "bg-primary text-primary-foreground border-primary font-semibold"
+                    : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
+                )}
+              >
+                {t("mapFilterAll")}
+              </button>
+              {monthOptions.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleMonthFilterChange(key)}
+                  className={cn(
+                    "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md transition-colors",
+                    monthFilter === key
+                      ? "bg-primary text-primary-foreground border-primary font-semibold"
+                      : "bg-background/90 text-muted-foreground border-border/80 hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 하단 플로팅 글래스/페이퍼 프리뷰 카드 & 클러스터 캐러셀 (전체화면 데스크톱만 대형 팝오버 카드) */}
+        {rewindPhase === "idle" && activeItem && activeCarousel && (
+          <div
+            className={cn(
+              "bg-background/92 border-border/80 absolute inset-x-3 z-[400] rounded-2xl border p-2 shadow-[0_14px_36px_rgba(24,24,27,0.22),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl",
+              isFullscreen
+                ? "bottom-[calc(0.75rem+env(safe-area-inset-bottom))] md:right-auto md:bottom-[calc(1rem+env(safe-area-inset-bottom))] md:left-4 md:w-80 md:p-1.5"
+                : "bottom-3",
+            )}
+            onTouchStart={(e) => {
+              previewTouchStartX.current = e.touches[0]?.clientX ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (previewTouchStartX.current === null || activeCarousel.items.length <= 1) return;
+              const endX = e.changedTouches[0]?.clientX ?? previewTouchStartX.current;
+              const dx = endX - previewTouchStartX.current;
+              previewTouchStartX.current = null;
+              if (dx > 40) stepCarousel(-1);
+              else if (dx < -40) stepCarousel(1);
+            }}
+          >
+            <div
+              className={cn(
+                "flex items-center gap-3",
+                isFullscreen && "md:flex-col md:items-stretch md:gap-0",
+              )}
+            >
+              <button
+                type="button"
                 onClick={() =>
                   onOpenMoment(
                     activeItem.id,
                     activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
                   )
                 }
-              >
-                <Expand className="size-4 md:size-3.5" />
-                <span className="hidden text-[11px] font-medium md:inline">
-                  {t("viewOriginal")}
-                </span>
-              </Button>
-              <div className="flex items-center gap-0.5">
-                {onEditMoment && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("mapEditMoment")}
-                    onClick={() => {
-                      if (expanded) setExpanded(false);
-                      onEditMoment(activeItem);
-                    }}
-                  >
-                    <Pencil className="size-3.5" />
-                  </Button>
+                aria-label={activeItem.caption?.trim() || t("altDefault")}
+                className={cn(
+                  "bg-muted group/hero relative size-16 shrink-0 touch-manipulation overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset active:scale-[0.98] dark:ring-white/12",
+                  isFullscreen && "md:aspect-[4/3] md:h-auto md:w-full md:rounded-[10px]",
                 )}
+              >
+                {activeItem.thumbUrl || activeItem.mediaKind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={activeItem.thumbUrl ?? activeItem.mediaUrl}
+                    alt={activeItem.caption ?? t("altDefault")}
+                    decoding="async"
+                    className={cn(
+                      "size-full object-cover transition-transform duration-300",
+                      isFullscreen && "md:group-hover/hero:scale-[1.03]",
+                    )}
+                  />
+                ) : (
+                  <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                    <Film className="size-5 opacity-80" />
+                  </span>
+                )}
+                {activeItem.mediaKind === "video" && (
+                  <span
+                    className={cn(
+                      "absolute right-1 bottom-1 grid size-5 place-items-center rounded-full bg-zinc-900/70 text-zinc-50",
+                      isFullscreen && "md:right-2 md:bottom-2 md:size-6",
+                    )}
+                  >
+                    <Play
+                      className={cn("ml-0.5 size-2.5 fill-current", isFullscreen && "md:size-3")}
+                    />
+                  </span>
+                )}
+                {isFullscreen && (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute top-2 right-2 hidden size-7 place-items-center rounded-full bg-zinc-900/55 text-zinc-50 opacity-0 backdrop-blur-md transition-opacity md:grid md:group-hover/hero:opacity-100"
+                  >
+                    <Maximize2 className="size-3.5" />
+                  </span>
+                )}
+              </button>
+
+              <div className={cn("min-w-0 flex-1", isFullscreen && "md:p-2 md:pt-2.5")}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-foreground flex min-w-0 items-center gap-1 truncate text-xs font-semibold">
+                    <MapPin className="text-ember size-3.5 shrink-0" />
+                    <span className="truncate">
+                      {activeItem.placeName?.trim() ||
+                        `${activeItem.lat.toFixed(4)}, ${activeItem.lng.toFixed(4)}`}
+                    </span>
+                  </p>
+                  {activeCarousel.items.length > 1 && (
+                    <span className="text-muted-foreground shrink-0 text-[11px] font-semibold tabular-nums">
+                      {t("mapClusterCounter", {
+                        current: activeCarousel.index + 1,
+                        total: activeCarousel.items.length,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-muted-foreground mt-0.5 text-[11px] tabular-nums">
+                  {fmt.ymd(
+                    momentYmd(
+                      activeItem.takenAt ?? activeItem.createdAt,
+                      activeItem.takenAt ? (activeItem.takenAtPrecision ?? "exact") : "exact",
+                      userTimeZone,
+                    ),
+                    { year: true },
+                  )}
+                </p>
+
+                {activeItem.caption && (
+                  <p
+                    className={cn(
+                      "font-handwritten text-foreground mt-0.5 truncate text-base leading-tight",
+                      isFullscreen && "md:line-clamp-2 md:whitespace-normal",
+                    )}
+                  >
+                    {activeItem.caption}
+                  </p>
+                )}
+
+                {activeTripMatch && filteredPoints.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
+                    }
+                    className={cn(
+                      "bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]",
+                      isFullscreen && "md:px-2.5 md:py-1",
+                    )}
+                  >
+                    <Play className="text-primary size-2.5 fill-current" />
+                    <span>{t("mapRewindThisTrip")}</span>
+                  </button>
+                )}
+              </div>
+
+              <div
+                className={cn(
+                  "flex shrink-0 items-center gap-0.5",
+                  isFullscreen &&
+                    "md:justify-between md:border-t md:border-black/6 md:px-2 md:pt-1.5 md:pb-1 dark:md:border-white/10",
+                )}
+              >
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={t("closePreview")}
-                  onClick={() => {
-                    onFocusHandled?.();
-                    setPreviewDismissed(true);
-                    setCarouselState(null);
-                  }}
+                  aria-label={t("viewOriginal")}
+                  className={cn(isFullscreen && "md:h-7 md:w-auto md:gap-1 md:px-2")}
+                  onClick={() =>
+                    onOpenMoment(
+                      activeItem.id,
+                      activeCarousel.items.length > 1 ? activeCarousel.items : undefined,
+                    )
+                  }
                 >
-                  <X className="size-3.5" />
+                  <Expand className={cn("size-4", isFullscreen && "md:size-3.5")} />
+                  {isFullscreen && (
+                    <span className="hidden text-[11px] font-medium md:inline">
+                      {t("viewOriginal")}
+                    </span>
+                  )}
+                </Button>
+                <div className="flex items-center gap-0.5">
+                  {onEditMoment && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("mapEditMoment")}
+                      onClick={() => {
+                        if (expanded) handleToggleExpanded(false);
+                        onEditMoment(activeItem);
+                      }}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("closePreview")}
+                    onClick={handleDismissPreview}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {activeCarousel.items.length > 1 && (
+              <div
+                className={cn(
+                  "border-border/50 mt-2 flex items-center justify-between gap-2 border-t pt-1.5",
+                  isFullscreen && "md:mt-1 md:px-1.5",
+                )}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("mapClusterPrev")}
+                  onClick={() => stepCarousel(-1)}
+                >
+                  <ChevronLeft className="size-4" />
+                </Button>
+                <div className="chat-scrollbar flex items-center gap-1 overflow-x-auto py-0.5">
+                  {activeCarousel.items.slice(0, 12).map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-label={item.caption ?? t("viewOriginal")}
+                      onClick={() => {
+                        setCarouselState({ ...activeCarousel, index: idx });
+                        syncIdleTripForMoment(item.id);
+                      }}
+                      className={cn(
+                        "size-7 shrink-0 overflow-hidden rounded-md transition-all",
+                        idx === activeCarousel.index
+                          ? "ring-primary ring-2"
+                          : "opacity-60 hover:opacity-100",
+                      )}
+                    >
+                      {item.thumbUrl || item.mediaKind === "image" ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.thumbUrl ?? item.mediaUrl}
+                          alt=""
+                          className="size-full object-cover"
+                        />
+                      ) : (
+                        <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                          <Film className="size-3" />
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("mapClusterNext")}
+                  onClick={() => stepCarousel(1)}
+                >
+                  <ChevronRight className="size-4" />
                 </Button>
               </div>
-            </div>
+            )}
           </div>
+        )}
 
-          {activeCarousel.items.length > 1 && (
-            <div className="border-border/50 mt-2 flex items-center justify-between gap-2 border-t pt-1.5 md:mt-1 md:px-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("mapClusterPrev")}
-                onClick={() => stepCarousel(-1)}
-              >
-                <ChevronLeft className="size-4" />
-              </Button>
-              <div className="chat-scrollbar flex items-center gap-1 overflow-x-auto py-0.5">
-                {activeCarousel.items.slice(0, 12).map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-label={item.caption ?? t("viewOriginal")}
-                    onClick={() => {
-                      setCarouselState({ ...activeCarousel, index: idx });
-                      syncIdleTripForMoment(item.id);
-                    }}
-                    className={cn(
-                      "size-7 shrink-0 overflow-hidden rounded-md transition-all",
-                      idx === activeCarousel.index
-                        ? "ring-primary ring-2"
-                        : "opacity-60 hover:opacity-100",
-                    )}
-                  >
-                    {item.thumbUrl || item.mediaKind === "image" ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={item.thumbUrl ?? item.mediaUrl}
-                        alt=""
-                        className="size-full object-cover"
-                      />
-                    ) : (
-                      <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
-                        <Film className="size-3" />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("mapClusterNext")}
-                onClick={() => stepCarousel(1)}
-              >
-                <ChevronRight className="size-4" />
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+        {/* 전체화면 데스크톱 호버 전용 키보드 단축키 힌트 */}
+        {isFullscreen && rewindPhase === "idle" && (
+          <div
+            aria-hidden
+            className="bg-background/85 border-border/70 text-muted-foreground pointer-events-none absolute right-3 bottom-[calc(2rem+env(safe-area-inset-bottom))] z-[399] hidden rounded-full border px-2.5 py-1 text-[10px] font-medium opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 lg:[@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:inline-flex lg:[@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:opacity-100"
+          >
+            {t("mapKeyboardHint")}
+          </div>
+        )}
 
-      {/* 데스크톱 호버 전용 키보드 단축키 힌트 */}
-      <div
-        aria-hidden
-        className="bg-background/85 border-border/70 text-muted-foreground pointer-events-none absolute top-3 right-12 z-[399] hidden rounded-full border px-2.5 py-1 text-[10px] font-medium opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 [@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:inline-flex [@media(hover:hover)_and_(pointer:fine)]:group-hover/atlas:opacity-100"
-      >
-        {t("mapKeyboardHint")}
+        {trips.length > 0 && filteredPoints.length >= 2 && (
+          <RewindOverlay
+            trips={trips}
+            tripIndex={safeTripIndex}
+            timeZone={userTimeZone}
+            isFullscreen={isFullscreen}
+            hasMonthFilter={showMonthFilter}
+            onSelectTrip={(idx) => handleStartRewind(idx, 0)}
+            phase={rewindPhase}
+            stopIndex={safeStopIndex}
+            cardIndex={rewindCardIndex}
+            inspectMomentId={rewindInspectMomentId}
+            mapDriftedAway={rewindMapDrifted}
+            onCardIndexChange={(idx) => {
+              setRewindCardIndex(idx);
+              setRewindInspectMomentId(null);
+            }}
+            onSelectInspectMoment={setRewindInspectMomentId}
+            onInspectStop={handleInspectStop}
+            onRecenter={() => setRewindRecenterNonce((n) => n + 1)}
+            onAdvanceLeg={handleAdvanceLeg}
+            onFinishTrip={handleFinishTrip}
+            onManualInteract={() => setRewindPlaying(false)}
+            isPlaying={rewindPlaying}
+            speed={rewindSpeed}
+            soundEnabled={rewindSound}
+            flashNonce={flashNonce}
+            stampInfo={stampInfo}
+            onTogglePlay={handleTogglePlayRewind}
+            onScrubStop={handleScrubStop}
+            onToggleSpeed={() => setRewindSpeed((s) => (s === 1 ? 2 : 1))}
+            onToggleSound={() => setRewindSound((s) => !s)}
+            onReplay={() => handleStartRewind(safeTripIndex, 0)}
+            onClose={handleCloseRewind}
+            onOpenStopMoment={(stop, momentId) =>
+              onOpenMoment(momentId ?? stop.coverMoment.id, stop.moments)
+            }
+          />
+        )}
       </div>
-
-      {trips.length > 0 && filteredPoints.length >= 2 && (
-        <RewindOverlay
-          trips={trips}
-          tripIndex={safeTripIndex}
-          timeZone={userTimeZone}
-          isFullscreen={isFullscreen}
-          onSelectTrip={(idx) => {
-            setRewindTripIndex(idx);
-            setRewindStopIndex(0);
-            setRewindCardIndex(0);
-            setRewindInspectMomentId(null);
-            setRewindMapDrifted(false);
-          }}
-          phase={rewindPhase}
-          stopIndex={safeStopIndex}
-          cardIndex={rewindCardIndex}
-          inspectMomentId={rewindInspectMomentId}
-          mapDriftedAway={rewindMapDrifted}
-          onCardIndexChange={(idx) => {
-            setRewindCardIndex(idx);
-            setRewindInspectMomentId(null);
-          }}
-          onSelectInspectMoment={setRewindInspectMomentId}
-          onInspectStop={handleInspectStop}
-          onRecenter={() => setRewindRecenterNonce((n) => n + 1)}
-          onAdvanceLeg={handleAdvanceLeg}
-          onFinishTrip={handleFinishTrip}
-          onManualInteract={() => setRewindPlaying(false)}
-          isPlaying={rewindPlaying}
-          speed={rewindSpeed}
-          soundEnabled={rewindSound}
-          flashNonce={flashNonce}
-          stampInfo={stampInfo}
-          hasStaticPreview={Boolean(activeItem && activeCarousel)}
-          onStart={handleStartRewind}
-          onTogglePlay={handleTogglePlayRewind}
-          onScrubStop={handleScrubStop}
-          onToggleSpeed={() => setRewindSpeed((s) => (s === 1 ? 2 : 1))}
-          onToggleSound={() => setRewindSound((s) => !s)}
-          onReplay={handleStartRewind}
-          onClose={handleCloseRewind}
-          onOpenStopMoment={(stop, momentId) =>
-            onOpenMoment(momentId ?? stop.coverMoment.id, stop.moments)
-          }
-        />
-      )}
-    </div>
-  );
+    );
+  };
 
   return (
     <>
       {!expanded && renderAtlasCanvas(false)}
 
-      <DialogPrimitive.Root open={expanded} onOpenChange={setExpanded}>
+      <DialogPrimitive.Root open={expanded} onOpenChange={handleToggleExpanded}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="bg-background/80 fixed inset-0 z-40 backdrop-blur-sm" />
           <DialogPrimitive.Content
@@ -1290,9 +1457,7 @@ export function MomentMap({
                 handleCloseRewind();
               } else if (activeItem && activeCarousel) {
                 e.preventDefault();
-                onFocusHandled?.();
-                setPreviewDismissed(true);
-                setCarouselState(null);
+                handleDismissPreview();
               }
             }}
             className="bg-background fixed inset-0 z-40 h-dvh w-full outline-none"
