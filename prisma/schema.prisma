@@ -83,8 +83,9 @@ model User {
 
   accounts        Account[]
   sessions        Session[]
-  sentMessages    Message[]
-  sentTouches     Touch[]
+  sentMessages     Message[]
+  messageReactions MessageReaction[]
+  sentTouches      Touch[]
   pushTokens      PushToken[]
   locationPings   LocationPing[]
   provisionsOut   LocationProvision[] @relation("ProvisionSubject")
@@ -154,12 +155,31 @@ model Message {
   createdAt DateTime    @default(now())
   // 상대방이 읽은 시각. 2인 전용 Space라 수신자가 항상 1명이라 단일 필드로 충분.
   readAt    DateTime?
+  replyToId String?
 
-  space  Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  sender User  @relation(fields: [senderId], references: [id])
+  space     Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  sender    User              @relation(fields: [senderId], references: [id])
+  replyTo   Message?          @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Message[]         @relation("MessageReplies")
+  reactions MessageReaction[]
 
   @@index([spaceId, createdAt])
   @@index([spaceId, fileHash])
+  @@index([replyToId])
+}
+
+model MessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([messageId])
 }
 
 // "생각하고 있어" 원탭 알림(PRD.md §3.2). 내용 없이 보낸 시각만 있으면 된다.

@@ -66,6 +66,7 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
 
   afterEach(async () => {
     await prisma.rateLimitHit.deleteMany({ where: { subject: { in: [userAId, userBId] } } });
+    await prisma.moment.deleteMany({ where: { spaceId } });
     await prisma.message.deleteMany({ where: { spaceId } });
     await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
     await prisma.space.delete({ where: { id: spaceId } });
@@ -745,6 +746,158 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
         reclaimStorageIfNeeded(spaceId, GB - 500 * 1024 * 1024, "ko", prisma, async () => 0),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
       expect(await prisma.message.count({ where: { spaceId } })).toBe(beforeReject);
+    });
+  });
+
+  describe("리액션·답장·추억 승격(toggleReaction / replyToId / promoteToMoment)", () => {
+    it("toggleReaction은 추가·교체·제거를 수행하고 타 스페이스 메시지는 NOT_FOUND로 거부한다", async () => {
+      const callerA = await callerFor(userAId);
+      const callerB = await callerFor(userBId);
+      const msg = await callerA.chat.send({ content: "오늘 밤 전화할까?" });
+
+      const r1 = await callerA.chat.toggleReaction({ messageId: msg.id, emoji: "❤️" });
+      expect(r1.reactions).toEqual([{ userId: userAId, emoji: "❤️" }]);
+
+      // 같은 사용자가 다른 이모지로 교체하면 1개만 유지된다.
+      const r2 = await callerA.chat.toggleReaction({ messageId: msg.id, emoji: "🥹" });
+      expect(r2.reactions).toEqual([{ userId: userAId, emoji: "🥹" }]);
+
+      // 파트너도 리액션을 추가한다.
+      const r3 = await callerB.chat.toggleReaction({ messageId: msg.id, emoji: "❤️" });
+      expect(r3.reactions).toEqual([
+        { userId: userAId, emoji: "🥹" },
+        { userId: userBId, emoji: "❤️" },
+      ]);
+
+      // 같은 이모지를 다시 누르면 제거된다.
+      const r4 = await callerA.chat.toggleReaction({ messageId: msg.id, emoji: "🥹" });
+      expect(r4.reactions).toEqual([{ userId: userBId, emoji: "❤️" }]);
+
+      // 다른 스페이스에서는 NOT_FOUND
+      const otherSpace = await prisma.space.create({
+        data: {
+          inviteCode: randomUUID().slice(0, 6),
+          inviteCodeExpiresAt: new Date(Date.now() + 3_600_000),
+          status: "active",
+        },
+      });
+      const outsider = await prisma.user.create({
+        data: { email: `out-${randomUUID()}@example.com`, spaceId: otherSpace.id },
+      });
+      try {
+        const outsiderCaller = await callerFor(outsider.id);
+        await expect(
+          outsiderCaller.chat.toggleReaction({ messageId: msg.id, emoji: "❤️" }),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      } finally {
+        await prisma.user.delete({ where: { id: outsider.id } });
+        await prisma.space.delete({ where: { id: otherSpace.id } });
+      }
+    });
+
+    it("send는 replyToId를 검증해 답장 미리보기를 반환하고 타 스페이스·미디어 키 노출을 막는다", async () => {
+      const callerA = await callerFor(userAId);
+      const callerB = await callerFor(userBId);
+
+      const textMsg = await callerA.chat.send({ content: "첫 번째 메시지" });
+      const replyText = await callerB.chat.send({
+        content: "답장이야!",
+        replyToId: textMsg.id,
+      });
+      expect(replyText.replyTo).toEqual({
+        id: textMsg.id,
+        senderId: userAId,
+        type: "text",
+        previewText: "첫 번째 메시지",
+        previewThumbUrl: null,
+      });
+
+      const voiceMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "voice",
+          content: `messages/${spaceId}/secret-voice.webm`,
+          mediaSize: 1234,
+        },
+      });
+      const replyVoice = await callerB.chat.send({
+        content: "목소리 좋다",
+        replyToId: voiceMsg.id,
+      });
+      expect(replyVoice.replyTo).toEqual({
+        id: voiceMsg.id,
+        senderId: userAId,
+        type: "voice",
+        previewText: null,
+        previewThumbUrl: null,
+      });
+
+      const listed = await callerA.chat.list({ limit: 10 });
+      const foundReply = listed.messages.find((m) => m.id === replyText.id);
+      expect(foundReply?.replyTo?.previewText).toBe("첫 번째 메시지");
+
+      // 타 스페이스 메시지 답장은 NOT_FOUND
+      const otherSpace = await prisma.space.create({
+        data: {
+          inviteCode: randomUUID().slice(0, 6),
+          inviteCodeExpiresAt: new Date(Date.now() + 3_600_000),
+          status: "active",
+        },
+      });
+      const foreignMsg = await prisma.message.create({
+        data: {
+          spaceId: otherSpace.id,
+          senderId: userAId,
+          type: "text",
+          content: "남의 메시지",
+        },
+      });
+      try {
+        await expect(
+          callerA.chat.send({ content: "가로채기", replyToId: foreignMsg.id }),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      } finally {
+        await prisma.message.delete({ where: { id: foreignMsg.id } });
+        await prisma.space.delete({ where: { id: otherSpace.id } });
+      }
+    });
+
+    it("promoteToMoment는 채팅 사진을 0바이트로 추억에 승격하고 중복 시 alreadyExists=true를 반환한다", async () => {
+      const caller = await callerFor(userAId);
+      const hash = "a".repeat(64);
+      const imgMsg = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userBId,
+          type: "image",
+          content: `messages/${spaceId}/shared-photo.jpg`,
+          mediaSize: 2048,
+          fileHash: hash,
+        },
+      });
+      const textMsg = await caller.chat.send({ content: "텍스트는 승격 불가" });
+
+      const first = await caller.chat.promoteToMoment({
+        messageId: imgMsg.id,
+        caption: "대화에서 저장",
+      });
+      expect(first.alreadyExists).toBe(false);
+
+      const createdMoment = await prisma.moment.findUniqueOrThrow({
+        where: { id: first.momentId },
+      });
+      expect(createdMoment.mediaUrl).toBe(`messages/${spaceId}/shared-photo.jpg`);
+      expect(createdMoment.fileHash).toBe(hash);
+      expect(createdMoment.caption).toBe("대화에서 저장");
+      expect(createdMoment.takenAtSource).toBe("inferred");
+
+      const second = await caller.chat.promoteToMoment({ messageId: imgMsg.id });
+      expect(second).toEqual({ alreadyExists: true, momentId: first.momentId });
+
+      await expect(caller.chat.promoteToMoment({ messageId: textMsg.id })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
     });
   });
 });

@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { translator } from "@/i18n/server";
+import { chatReactionEmojiSchema, type ChatMessageReaction } from "@/lib/chat-reactions";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
@@ -48,6 +49,50 @@ async function resolveContent(message: { type: string; content: string }) {
   return createDownloadUrl(message.content);
 }
 
+type ReplyToRow = {
+  id: string;
+  senderId: string;
+  type: "text" | "image" | "voice" | "video";
+  content: string;
+};
+
+export type ReplyPreview = {
+  id: string;
+  senderId: string;
+  type: "text" | "image" | "voice" | "video";
+  previewText: string | null;
+  previewThumbUrl: string | null;
+};
+
+async function formatReplyPreview(replyTo: ReplyToRow | null): Promise<ReplyPreview | null> {
+  if (!replyTo) return null;
+  if (replyTo.type === "text") {
+    return {
+      id: replyTo.id,
+      senderId: replyTo.senderId,
+      type: replyTo.type,
+      previewText: replyTo.content.slice(0, 120),
+      previewThumbUrl: null,
+    };
+  }
+  if (replyTo.type === "image") {
+    return {
+      id: replyTo.id,
+      senderId: replyTo.senderId,
+      type: replyTo.type,
+      previewText: null,
+      previewThumbUrl: await createDownloadUrl(replyTo.content),
+    };
+  }
+  return {
+    id: replyTo.id,
+    senderId: replyTo.senderId,
+    type: replyTo.type,
+    previewText: null,
+    previewThumbUrl: null,
+  };
+}
+
 type SpaceCtx = {
   space: { id: string };
   session: NonNullable<TRPCContext["session"]>;
@@ -93,10 +138,17 @@ async function createAndBroadcastMediaMessage(
   );
   const content = await resolveContent(message);
 
+  const payload = {
+    ...message,
+    content,
+    replyTo: null as ReplyPreview | null,
+    reactions: [] as ChatMessageReaction[],
+  };
+
   if (prunedMessageIds.length > 0) {
     await broadcastToSpace(ctx.space.id, "messages-deleted", { ids: prunedMessageIds });
   }
-  await broadcastToSpace(ctx.space.id, "message", { ...message, content });
+  await broadcastToSpace(ctx.space.id, "message", payload);
 
   // 상대가 탭을 닫아뒀거나 백그라운드에 있어도 받을 수 있도록 푸시도 시도한다.
   await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
@@ -105,8 +157,7 @@ async function createAndBroadcastMediaMessage(
   })).catch(reportError("push.chat"));
 
   return {
-    ...message,
-    content,
+    ...payload,
     prunedChatMediaCount: prunedMessageIds.length,
     dedupedChatMediaCount: dedupedCount,
   };
@@ -114,17 +165,40 @@ async function createAndBroadcastMediaMessage(
 
 export const chatRouter = router({
   send: spaceProcedure
-    .input(z.object({ content: z.string().min(1).max(4000) }))
+    .input(
+      z.object({
+        content: z.string().min(1).max(4000),
+        replyToId: z.string().min(1).optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       await consumeOrThrow(chatMessageCheck(ctx.session.user.id), ctx.locale);
-      const message = await prisma.message.create({
+      if (input.replyToId) {
+        const target = await prisma.message.findFirst({
+          where: { id: input.replyToId, spaceId: ctx.space.id },
+          select: { id: true },
+        });
+        if (!target) throw new TRPCError({ code: "NOT_FOUND" });
+      }
+
+      const row = await prisma.message.create({
         data: {
           spaceId: ctx.space.id,
           senderId: ctx.session.user.id,
           type: "text",
           content: input.content,
+          replyToId: input.replyToId ?? null,
+        },
+        include: {
+          replyTo: { select: { id: true, senderId: true, type: true, content: true } },
         },
       });
+
+      const message = {
+        ...row,
+        replyTo: await formatReplyPreview(row.replyTo),
+        reactions: [] as ChatMessageReaction[],
+      };
 
       await broadcastToSpace(ctx.space.id, "message", message);
 
@@ -292,13 +366,129 @@ export const chatRouter = router({
       });
 
       const content = await resolveContent(message);
-      await broadcastToSpace(ctx.space.id, "message", { ...message, content });
+      const payload = {
+        ...message,
+        content,
+        replyTo: null as ReplyPreview | null,
+        reactions: [] as ChatMessageReaction[],
+      };
+      await broadcastToSpace(ctx.space.id, "message", payload);
       await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
         title: "Hamkke",
         body: t(MEDIA[input.type].push),
       })).catch(reportError("push.chat"));
 
-      return { ...message, content, prunedChatMediaCount: 0, dedupedChatMediaCount: 0 };
+      return { ...payload, prunedChatMediaCount: 0, dedupedChatMediaCount: 0 };
+    }),
+
+  toggleReaction: spaceProcedure
+    .input(z.object({ messageId: z.string().min(1), emoji: chatReactionEmojiSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const target = await prisma.message.findFirst({
+        where: { id: input.messageId, spaceId: ctx.space.id },
+        select: { id: true },
+      });
+      if (!target) throw new TRPCError({ code: "NOT_FOUND" });
+
+      const existing = await prisma.messageReaction.findUnique({
+        where: {
+          messageId_userId: { messageId: input.messageId, userId: ctx.session.user.id },
+        },
+        select: { id: true, emoji: true },
+      });
+
+      if (existing?.emoji === input.emoji) {
+        await prisma.messageReaction.delete({ where: { id: existing.id } });
+      } else if (existing) {
+        await prisma.messageReaction.update({
+          where: { id: existing.id },
+          data: { emoji: input.emoji },
+        });
+      } else {
+        await prisma.messageReaction.create({
+          data: {
+            messageId: input.messageId,
+            userId: ctx.session.user.id,
+            emoji: input.emoji,
+          },
+        });
+      }
+
+      const reactions = await prisma.messageReaction.findMany({
+        where: { messageId: input.messageId },
+        orderBy: { createdAt: "asc" },
+        select: { userId: true, emoji: true },
+      });
+
+      await broadcastToSpace(ctx.space.id, "message-reaction", {
+        messageId: input.messageId,
+        reactions,
+      });
+
+      return { messageId: input.messageId, reactions };
+    }),
+
+  // 채팅에 올라간 사진·영상을 R2 재업로드·추가 용량 없이(0B) 추억(Moment)으로 승격한다.
+  promoteToMoment: spaceProcedure
+    .input(
+      z.object({ messageId: z.string().min(1), caption: z.string().trim().max(300).optional() }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotDemoUser(ctx.session.user.email, ctx.locale);
+
+      return withUploadRegistrationLock(ctx.space.id, async (tx) => {
+        const message = await tx.message.findFirst({
+          where: {
+            id: input.messageId,
+            spaceId: ctx.space.id,
+            type: { in: ["image", "video"] },
+          },
+          select: {
+            id: true,
+            type: true,
+            content: true,
+            mediaSize: true,
+            fileHash: true,
+            createdAt: true,
+          },
+        });
+        if (!message) {
+          throw new TRPCError({ code: "NOT_FOUND" });
+        }
+
+        const existing = await tx.moment.findFirst({
+          where: {
+            spaceId: ctx.space.id,
+            OR: [
+              ...(message.fileHash ? [{ fileHash: message.fileHash }] : []),
+              { mediaUrl: message.content },
+            ],
+          },
+          select: { id: true },
+        });
+        if (existing) {
+          return { alreadyExists: true as const, momentId: existing.id };
+        }
+
+        const created = await tx.moment.create({
+          data: {
+            spaceId: ctx.space.id,
+            uploaderId: ctx.session.user.id,
+            mediaUrl: message.content,
+            mediaKind: message.type === "video" ? "video" : "image",
+            mediaSize: message.mediaSize,
+            fileHash: message.fileHash,
+            caption: input.caption || null,
+            takenAt: message.createdAt,
+            takenAtPrecision: "exact",
+            takenAtSource: "inferred",
+            metadataScannedAt: new Date(),
+          },
+          select: { id: true },
+        });
+
+        return { alreadyExists: false as const, momentId: created.id };
+      });
     }),
 
   // 본인 메시지·첨부 삭제. 미디어는 다른 메시지·추억 참조가 0일 때만 R2 선삭제 후 DB 삭제.
@@ -344,6 +534,15 @@ export const chatRouter = router({
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: input.limit + 1,
         ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+        include: {
+          reactions: {
+            orderBy: { createdAt: "asc" },
+            select: { userId: true, emoji: true },
+          },
+          replyTo: {
+            select: { id: true, senderId: true, type: true, content: true },
+          },
+        },
       });
 
       // take(limit+1)개를 가져와 초과분이 있으면 그건 버리고, "마지막으로
@@ -357,7 +556,11 @@ export const chatRouter = router({
       }
 
       const messages = await Promise.all(
-        rows.map(async (row) => ({ ...row, content: await resolveContent(row) })),
+        rows.map(async (row) => ({
+          ...row,
+          content: await resolveContent(row),
+          replyTo: await formatReplyPreview(row.replyTo),
+        })),
       );
 
       // 화면에는 오래된 → 최신 순으로 표시.
