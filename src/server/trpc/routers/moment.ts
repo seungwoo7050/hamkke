@@ -1467,6 +1467,8 @@ export const momentRouter = router({
       | "lat"
       | "lng"
       | "placeName"
+      | "width"
+      | "height"
       | "metaStatus"
       | "metaFlaggedFields"
       | "metaFlaggedReason"
@@ -1475,6 +1477,7 @@ export const momentRouter = router({
     const rows = await prisma.$queryRaw<MapMomentRow[]>(Prisma.sql`
       SELECT "id", "uploaderId", "mediaUrl", "thumbUrl", "mediaKind",
              "caption", "takenAt", "takenAtPrecision", "lat", "lng", "placeName",
+             "width", "height",
              "metaStatus", "metaFlaggedFields", "metaFlaggedReason", "createdAt"
       FROM "Moment"
       WHERE "spaceId" = ${ctx.space.id}
@@ -1484,6 +1487,16 @@ export const momentRouter = router({
       LIMIT 3000
     `);
     return withDownloadUrls(rows);
+  }),
+
+  // 딥링크(?tab=past&moment=<id>)로 첫 페이지 밖의 옛날 추억을 열 때 1건만 단건 조회한다.
+  byId: spaceProcedure.input(z.object({ id: z.string().min(1) })).query(async ({ ctx, input }) => {
+    const row = await prisma.moment.findFirst({
+      where: { id: input.id, spaceId: ctx.space.id },
+    });
+    if (!row) return null;
+    const [signed] = await withDownloadUrls([row]);
+    return signed ?? null;
   }),
 
   // 레거시 추억(thumbUrl = null)에 대한 클라이언트 유휴 자가치유 백필용 썸네일 URL 발급.

@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Film,
   Heart,
+  Image as ImageIcon,
   ImagePlus,
   Loader2,
   MapPin,
@@ -51,6 +52,7 @@ import {
 } from "@/lib/chat-reactions";
 import { buildMomentShareDeepLink, buildTripShareDeepLink } from "@/lib/chat-share";
 import { daysBetween, momentYmd, todayIn } from "@/lib/datetime";
+import { classifyMediaOrientation } from "@/lib/media-aspect";
 import {
   SPRING_BOUNCY,
   SPRING_SNAPPY,
@@ -1381,9 +1383,25 @@ export function ChatView() {
                                     year: true,
                                   })
                                 : null;
+                              const orientation = classifyMediaOrientation(
+                                share.width,
+                                share.height,
+                              );
+                              const mediaBoxClass = !share.thumbUrl
+                                ? "bg-muted relative h-28 w-full overflow-hidden"
+                                : orientation === "landscape"
+                                  ? "bg-muted relative aspect-[4/3] max-h-72 w-full overflow-hidden"
+                                  : orientation === "square"
+                                    ? "bg-muted relative aspect-square max-h-72 w-full overflow-hidden"
+                                    : "bg-muted relative aspect-[4/5] max-h-72 w-full overflow-hidden";
+                              const titleText =
+                                share.placeName?.trim() ||
+                                (share.hasLocation
+                                  ? t("shareUntitledPlace")
+                                  : t("shareUntitledMemory"));
                               const cardBody = (
                                 <>
-                                  <div className="bg-muted relative h-36 w-full overflow-hidden">
+                                  <div className={mediaBoxClass}>
                                     {share.thumbUrl ? (
                                       share.thumbIsVideo ? (
                                         <video
@@ -1397,23 +1415,43 @@ export function ChatView() {
                                         // eslint-disable-next-line @next/next/no-img-element
                                         <img
                                           src={share.thumbUrl}
-                                          alt={share.placeName ?? t("shareUntitledPlace")}
+                                          alt={titleText}
                                           className="size-full object-cover"
                                         />
                                       )
                                     ) : (
                                       <span className="text-muted-foreground grid size-full place-items-center">
-                                        <MapPin className="size-6 opacity-60" />
+                                        {share.hasLocation ? (
+                                          <MapPin className="size-6 opacity-60" />
+                                        ) : (
+                                          <ImageIcon className="size-6 opacity-60" />
+                                        )}
                                       </span>
                                     )}
-                                    <span className="bg-background/90 text-foreground absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md">
-                                      <MapPin className="text-primary size-3" />
-                                      {t("shareMomentBadge")}
+                                    {share.thumbUrl && share.mediaKind === "video" && (
+                                      <span
+                                        aria-hidden
+                                        className="absolute right-2 bottom-2 grid size-6 place-items-center rounded-full bg-zinc-900/65 text-zinc-50"
+                                      >
+                                        <Play className="ml-0.5 size-3 fill-current" />
+                                      </span>
+                                    )}
+                                    <span className="bg-background/90 text-foreground absolute top-2 left-2 inline-flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow-sm ring-1 ring-black/10 backdrop-blur-md dark:ring-white/15">
+                                      {share.hasLocation ? (
+                                        <MapPin className="text-primary size-3 shrink-0" />
+                                      ) : (
+                                        <ImageIcon className="text-primary size-3 shrink-0" />
+                                      )}
+                                      <span className="truncate">
+                                        {share.hasLocation
+                                          ? t("shareMomentBadge")
+                                          : t("shareMemoryBadge")}
+                                      </span>
                                     </span>
                                   </div>
                                   <div className="flex flex-col gap-1 p-3 text-left">
                                     <p className="text-foreground truncate text-sm font-semibold">
-                                      {share.placeName?.trim() || t("shareUntitledPlace")}
+                                      {titleText}
                                     </p>
                                     {dateLabel && (
                                       <p className="text-muted-foreground text-[11px] tabular-nums">
@@ -1441,11 +1479,20 @@ export function ChatView() {
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          router.push(buildMomentShareDeepLink(share.momentId));
+                                          router.push(
+                                            buildMomentShareDeepLink(
+                                              share.momentId,
+                                              share.hasLocation,
+                                            ),
+                                          );
                                         }}
                                         className="bg-muted/60 hover:bg-muted text-primary mt-1.5 flex w-full touch-manipulation items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors active:scale-[0.98]"
                                       >
-                                        <span>{t("shareOpenOnMap")}</span>
+                                        <span>
+                                          {share.hasLocation
+                                            ? t("shareOpenOnMap")
+                                            : t("shareOpenInMemories")}
+                                        </span>
                                         <ChevronRight className="text-primary size-3.5" />
                                       </button>
                                     )}
@@ -1461,7 +1508,7 @@ export function ChatView() {
                                     )
                                   }
                                   className={cn(
-                                    "border-border/80 w-64 cursor-pointer overflow-hidden rounded-2xl border text-left",
+                                    "border-border/80 w-60 cursor-pointer overflow-hidden rounded-2xl border text-left sm:w-64",
                                     share.isDeleted
                                       ? "bg-card/70 opacity-75"
                                       : "bg-card shadow-soft",
@@ -1489,7 +1536,7 @@ export function ChatView() {
                                   {share.thumbs.length > 0 ? (
                                     <div
                                       className={cn(
-                                        "bg-muted relative grid h-28 w-full gap-0.5 overflow-hidden",
+                                        "bg-muted relative grid w-full gap-0.5 overflow-hidden",
                                         share.thumbs.length === 1
                                           ? "grid-cols-1"
                                           : share.thumbs.length === 2
@@ -1497,28 +1544,52 @@ export function ChatView() {
                                             : "grid-cols-3",
                                       )}
                                     >
-                                      {share.thumbs.map((thumb) => (
-                                        <div
-                                          key={thumb.momentId}
-                                          className="relative size-full overflow-hidden"
-                                        >
-                                          {thumb.isVideo ? (
-                                            <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
-                                              <Film className="size-4 opacity-80" />
-                                            </span>
-                                          ) : (
-                                            // eslint-disable-next-line @next/next/no-img-element
-                                            <img
-                                              src={thumb.url}
-                                              alt=""
-                                              className="size-full object-cover"
-                                            />
-                                          )}
-                                        </div>
-                                      ))}
-                                      <span className="bg-background/90 text-foreground absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md">
-                                        <Play className="text-primary size-2.5 fill-current" />
-                                        {t("shareTripBadge")}
+                                      {share.thumbs.map((thumb) => {
+                                        const singleOrientation =
+                                          share.thumbs.length === 1
+                                            ? classifyMediaOrientation(thumb.width, thumb.height)
+                                            : null;
+                                        const slotAspect =
+                                          share.thumbs.length === 1
+                                            ? singleOrientation === "landscape"
+                                              ? "aspect-[4/3] max-h-56 w-full"
+                                              : singleOrientation === "square"
+                                                ? "aspect-square max-h-56 w-full"
+                                                : "aspect-[4/5] max-h-56 w-full"
+                                            : share.thumbs.length === 2
+                                              ? "aspect-[3/4] max-h-44 w-full"
+                                              : "aspect-[3/4] w-full";
+                                        return (
+                                          <div
+                                            key={thumb.momentId}
+                                            className={cn("relative overflow-hidden", slotAspect)}
+                                          >
+                                            {thumb.isVideo ? (
+                                              <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                                                <Film className="size-4 opacity-80" />
+                                              </span>
+                                            ) : (
+                                              // eslint-disable-next-line @next/next/no-img-element
+                                              <img
+                                                src={thumb.url}
+                                                alt=""
+                                                className="size-full object-cover"
+                                              />
+                                            )}
+                                            {!thumb.isVideo && thumb.mediaKind === "video" && (
+                                              <span
+                                                aria-hidden
+                                                className="absolute right-1.5 bottom-1.5 grid size-5 place-items-center rounded-full bg-zinc-900/65 text-zinc-50"
+                                              >
+                                                <Play className="ml-0.5 size-2.5 fill-current" />
+                                              </span>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                      <span className="bg-background/90 text-foreground absolute top-1.5 left-1.5 inline-flex max-w-[calc(100%-0.75rem)] items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow-sm ring-1 ring-black/10 backdrop-blur-md dark:ring-white/15">
+                                        <Play className="text-primary size-2.5 shrink-0 fill-current" />
+                                        <span className="truncate">{t("shareTripBadge")}</span>
                                       </span>
                                     </div>
                                   ) : (
@@ -1579,7 +1650,7 @@ export function ChatView() {
                                     )
                                   }
                                   className={cn(
-                                    "border-border/80 w-64 cursor-pointer overflow-hidden rounded-2xl border text-left",
+                                    "border-border/80 w-60 cursor-pointer overflow-hidden rounded-2xl border text-left sm:w-64",
                                     share.isDeleted
                                       ? "bg-card/70 opacity-75"
                                       : "bg-card shadow-soft",

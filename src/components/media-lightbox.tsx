@@ -13,6 +13,7 @@ import {
   Loader2,
   MapPin,
   Pencil,
+  Send,
   Trash2,
   X,
   ZoomIn,
@@ -56,6 +57,7 @@ export function MediaLightbox({
   onShowOnMap,
   onFlag,
   onSaveToMemories,
+  onShareToChat,
   savingToMemoriesId,
   timeZone = "Asia/Seoul",
 }: {
@@ -68,6 +70,7 @@ export function MediaLightbox({
   onShowOnMap?: (item: LightboxItem) => void;
   onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
   onSaveToMemories?: (item: LightboxItem) => void;
+  onShareToChat?: (item: LightboxItem) => void;
   savingToMemoriesId?: string | null;
   timeZone?: string;
 }) {
@@ -113,6 +116,7 @@ export function MediaLightbox({
             onShowOnMap={onShowOnMap}
             onFlag={onFlag}
             onSaveToMemories={onSaveToMemories}
+            onShareToChat={onShareToChat}
             savingToMemoriesId={savingToMemoriesId}
             timeZone={timeZone}
           />
@@ -136,6 +140,7 @@ function LightboxContent({
   onShowOnMap,
   onFlag,
   onSaveToMemories,
+  onShareToChat,
   savingToMemoriesId,
   timeZone,
 }: {
@@ -149,6 +154,7 @@ function LightboxContent({
   onShowOnMap?: (item: LightboxItem) => void;
   onFlag?: (item: LightboxItem, fields: ("takenAt" | "location")[]) => void;
   onSaveToMemories?: (item: LightboxItem) => void;
+  onShareToChat?: (item: LightboxItem) => void;
   savingToMemoriesId?: string | null;
   timeZone: string;
 }) {
@@ -254,35 +260,35 @@ function LightboxContent({
         {/* 상단 바 */}
         <header
           className={cn(
-            "duration-base ease-standard relative z-20 flex shrink-0 items-center justify-between px-3 py-3 transition-opacity",
+            "duration-base ease-standard relative z-20 flex shrink-0 items-center justify-between gap-1.5 px-2 py-2.5 transition-opacity sm:px-3 sm:py-3",
             chromeVisible ? "opacity-100" : "pointer-events-none opacity-0",
           )}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2">
             <Button
               type="button"
               variant="ghost"
               size="icon"
               aria-label={t("close")}
-              className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+              className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
               onClick={onClose}
             >
               <X className="size-5" />
             </Button>
             {items.length > 1 && (
-              <span className="text-sm font-medium text-zinc-300 tabular-nums">
+              <span className="text-xs font-medium whitespace-nowrap text-zinc-300 tabular-nums sm:text-sm">
                 {index + 1} / {items.length}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
             {current.kind === "image" && (
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 aria-label={t("zoomToggle")}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={toggleZoom}
               >
                 {zoom > 1.05 ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
@@ -294,10 +300,25 @@ function LightboxContent({
                 variant="ghost"
                 size="icon"
                 aria-label={t("showOnMap")}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={() => onShowOnMap(current)}
               >
                 <MapPin className="size-4" />
+              </Button>
+            )}
+            {onShareToChat && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("shareToChat")}
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
+                onClick={() => {
+                  triggerLightHaptic();
+                  onShareToChat(current);
+                }}
+              >
+                <Send className="size-4" />
               </Button>
             )}
             {current.canEdit && onFlag && (
@@ -307,7 +328,7 @@ function LightboxContent({
                 size="icon"
                 aria-label={t("reportWrongMeta")}
                 aria-expanded={flagMenuOpen}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={() => {
                   triggerLightHaptic();
                   setFlagMenuOpen((v) => !v);
@@ -322,7 +343,7 @@ function LightboxContent({
                 variant="ghost"
                 size="icon"
                 aria-label={t("edit")}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={() => onEdit(current)}
               >
                 <Pencil className="size-4" />
@@ -335,7 +356,7 @@ function LightboxContent({
                 size="icon"
                 aria-label={t("saveToMemories")}
                 disabled={savingToMemoriesId === current.id}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={() => {
                   triggerLightHaptic();
                   onSaveToMemories(current);
@@ -353,7 +374,7 @@ function LightboxContent({
               variant="ghost"
               size="icon"
               aria-label={t("download")}
-              className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+              className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
             >
               <a href={current.url} download target="_blank" rel="noreferrer">
                 <Download className="size-4" />
@@ -365,7 +386,7 @@ function LightboxContent({
                 variant="ghost"
                 size="icon"
                 aria-label={t("delete")}
-                className="text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50"
+                className="size-8 shrink-0 text-zinc-50 hover:bg-zinc-800 hover:text-zinc-50 sm:size-9"
                 onClick={() => onDelete(current)}
               >
                 <Trash2 className="size-4" />

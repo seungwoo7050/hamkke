@@ -282,10 +282,13 @@
     "replyMomentShare": "공유된 추억",
     "replyTripShare": "공유된 여행",
     "shareMomentBadge": "추억 지도",
+    "shareMemoryBadge": "추억",
     "shareTripBadge": "여행 리와인드",
     "shareUntitledPlace": "기록된 장소",
+    "shareUntitledMemory": "기록된 추억",
     "shareUntitledTrip": "우리의 여행",
     "shareOpenOnMap": "지도에서 보기",
+    "shareOpenInMemories": "추억에서 보기",
     "shareOpenRewind": "리와인드 재생",
     "shareDeletedMoment": "삭제된 추억이에요",
     "shareDeletedTrip": "삭제된 여행이에요",
@@ -950,7 +953,8 @@
     "reportDate": "날짜",
     "reportLocation": "위치",
     "reportBoth": "둘 다",
-    "saveToMemories": "추억에 담기"
+    "saveToMemories": "추억에 담기",
+    "shareToChat": "채팅에 공유"
   },
   "locationPicker": {
     "tapHint": "장소를 검색하거나 지도를 눌러 고르세요",

@@ -93,7 +93,36 @@ describe("chat-share 순수 헬퍼", () => {
 
   it("딥링크 URL을 인코딩해 생성한다", () => {
     expect(buildMomentShareDeepLink("mom_123")).toBe("/home/memories?moment=mom_123&view=map");
+    expect(buildMomentShareDeepLink("mom_123", true)).toBe(
+      "/home/memories?moment=mom_123&view=map",
+    );
+    expect(buildMomentShareDeepLink("mom_123", false)).toBe(
+      "/home/memories?tab=past&moment=mom_123",
+    );
     expect(buildTripShareDeepLink("anc_456")).toBe("/home/memories?rewind=anc_456");
+  });
+
+  it("momentShareSnapshotSchema는 hasLocation을 선택적으로 파싱한다", () => {
+    const withLoc = momentShareSnapshotSchema.parse({
+      momentId: "m1",
+      placeName: "남산",
+      takenAt: null,
+      takenAtPrecision: "exact",
+      caption: null,
+      mediaKind: "image",
+      hasLocation: true,
+    });
+    expect(withLoc.hasLocation).toBe(true);
+
+    const legacy = momentShareSnapshotSchema.parse({
+      momentId: "m2",
+      placeName: null,
+      takenAt: null,
+      takenAtPrecision: "exact",
+      caption: null,
+      mediaKind: "video",
+    });
+    expect(legacy.hasLocation).toBeUndefined();
   });
 
   it("collectShareMomentIds는 유효한 스냅샷에서 중복 없이 momentId를 수집한다", () => {

@@ -78,6 +78,10 @@ type LiveMomentRow = {
   takenAtPrecision: "exact" | "dateOnly";
   createdAt: Date;
   placeName: string | null;
+  lat: number | null;
+  lng: number | null;
+  width: number | null;
+  height: number | null;
 };
 
 async function fetchLiveMomentMap(
@@ -97,6 +101,10 @@ async function fetchLiveMomentMap(
       takenAtPrecision: true,
       createdAt: true,
       placeName: true,
+      lat: true,
+      lng: true,
+      width: true,
+      height: true,
     },
   });
   return new Map(rows.map((r) => [r.id, r]));
@@ -125,6 +133,9 @@ async function resolveShareForRow(
         mediaKind: snap.mediaKind,
         thumbUrl: null,
         thumbIsVideo: false,
+        hasLocation: snap.hasLocation ?? Boolean(snap.placeName?.trim()),
+        width: null,
+        height: null,
         isDeleted: true,
       };
     }
@@ -141,6 +152,9 @@ async function resolveShareForRow(
       mediaKind: live.mediaKind,
       thumbUrl,
       thumbIsVideo: !live.thumbUrl && live.mediaKind === "video",
+      hasLocation: live.lat !== null && live.lng !== null,
+      width: live.width,
+      height: live.height,
       isDeleted: false,
     };
   }
@@ -182,6 +196,9 @@ async function resolveShareForRow(
         momentId: m.id,
         url: await createDownloadUrl(m.thumbUrl ?? m.mediaUrl),
         isVideo: !m.thumbUrl && m.mediaKind === "video",
+        mediaKind: m.mediaKind,
+        width: m.width,
+        height: m.height,
       })),
     );
 
@@ -728,10 +745,15 @@ export const chatRouter = router({
           takenAtPrecision: true,
           createdAt: true,
           placeName: true,
+          lat: true,
+          lng: true,
+          width: true,
+          height: true,
         },
       });
       if (!moment) throw new TRPCError({ code: "NOT_FOUND" });
 
+      const hasLocation = moment.lat !== null && moment.lng !== null;
       const snapshot: MomentShareSnapshot = {
         momentId: moment.id,
         placeName: moment.placeName,
@@ -739,6 +761,7 @@ export const chatRouter = router({
         takenAtPrecision: moment.takenAt ? moment.takenAtPrecision : "exact",
         caption: truncateShareText(moment.caption, 120),
         mediaKind: moment.mediaKind,
+        hasLocation,
       };
 
       const row = await prisma.message.create({
@@ -813,6 +836,10 @@ export const chatRouter = router({
           takenAtPrecision: true,
           createdAt: true,
           placeName: true,
+          lat: true,
+          lng: true,
+          width: true,
+          height: true,
         },
       });
       if (liveRows.length !== requestedIds.length) {

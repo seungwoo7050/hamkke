@@ -11,6 +11,7 @@ export const momentShareSnapshotSchema = z.object({
   takenAtPrecision: z.enum(["exact", "dateOnly"]).default("exact"),
   caption: z.string().nullable(),
   mediaKind: z.enum(["image", "video"]),
+  hasLocation: z.boolean().optional(),
 });
 
 export type MomentShareSnapshot = z.infer<typeof momentShareSnapshotSchema>;
@@ -39,6 +40,9 @@ export type ResolvedMomentShare = {
   mediaKind: "image" | "video";
   thumbUrl: string | null;
   thumbIsVideo: boolean;
+  hasLocation: boolean;
+  width: number | null;
+  height: number | null;
   isDeleted: boolean;
 };
 
@@ -46,6 +50,9 @@ export type ResolvedTripShareThumb = {
   momentId: string;
   url: string;
   isVideo: boolean;
+  mediaKind: "image" | "video";
+  width: number | null;
+  height: number | null;
 };
 
 export type ResolvedTripShare = {
@@ -147,8 +154,12 @@ export function buildTripShareSnapshotFromTrip(trip: TravelTrip): TripShareSnaps
   };
 }
 
-export function buildMomentShareDeepLink(momentId: string): string {
-  return `/home/memories?moment=${encodeURIComponent(momentId)}&view=map`;
+export function buildMomentShareDeepLink(momentId: string, hasLocation = true): string {
+  const encoded = encodeURIComponent(momentId);
+  if (!hasLocation) {
+    return `/home/memories?tab=past&moment=${encoded}`;
+  }
+  return `/home/memories?moment=${encoded}&view=map`;
 }
 
 export function buildTripShareDeepLink(anchorMomentId: string): string {

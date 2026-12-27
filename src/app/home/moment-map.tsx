@@ -37,6 +37,8 @@ import { useFormat } from "@/i18n/use-format";
 import { momentYmd } from "@/lib/datetime";
 import { buildCurvedRouteSegments } from "@/lib/map-route";
 import { getAtlasTileConfig, usePrefersDark } from "@/lib/map-tiles";
+import { classifyMediaOrientation } from "@/lib/media-aspect";
+import { useReducedMotionSafe } from "@/lib/motion";
 import {
   extractTogetherMomentIds,
   filterMomentsInViewport,
@@ -90,6 +92,8 @@ export type MapMoment = {
   lat: number | null;
   lng: number | null;
   placeName: string | null;
+  width?: number | null;
+  height?: number | null;
   metaStatus?: "normal" | "suspect" | "verified";
   metaFlaggedFields?: string[];
   metaFlaggedReason?: string | null;
@@ -518,6 +522,7 @@ export function MomentMap({
   const { currentUserId, summary } = useSpace();
   const myLocation = summary.me.location ?? null;
   const isDark = usePrefersDark();
+  const reduced = useReducedMotionSafe();
   const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
 
   const initialRewind = useMemo(
@@ -1628,20 +1633,41 @@ export function MomentMap({
                   aria-label={activeItem.caption?.trim() || t("altDefault")}
                   className={cn(
                     "bg-muted group/hero relative size-16 shrink-0 touch-manipulation overflow-hidden rounded-xl ring-1 ring-black/8 ring-inset active:scale-[0.98] dark:ring-white/12",
-                    isFullscreen && "md:aspect-[4/3] md:h-auto md:w-full md:rounded-[10px]",
+                    isFullscreen &&
+                      (classifyMediaOrientation(activeItem.width, activeItem.height) === "landscape"
+                        ? "md:aspect-[4/3] md:h-auto md:max-h-60 md:w-full md:rounded-[10px]"
+                        : "md:aspect-[4/5] md:h-auto md:max-h-72 md:w-full md:rounded-[10px]"),
                   )}
                 >
                   {activeItem.thumbUrl || activeItem.mediaKind === "image" ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={activeItem.thumbUrl ?? activeItem.mediaUrl}
-                      alt={activeItem.caption ?? t("altDefault")}
-                      decoding="async"
-                      className={cn(
-                        "size-full object-cover transition-transform duration-300",
-                        isFullscreen && "md:group-hover/hero:scale-[1.03]",
-                      )}
-                    />
+                    <>
+                      {isFullscreen &&
+                        !reduced &&
+                        classifyMediaOrientation(activeItem.width, activeItem.height) !==
+                          "landscape" && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={activeItem.thumbUrl ?? activeItem.mediaUrl}
+                            alt=""
+                            aria-hidden
+                            className="pointer-events-none absolute inset-0 hidden size-full scale-110 object-cover opacity-45 blur-2xl md:block"
+                          />
+                        )}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={activeItem.thumbUrl ?? activeItem.mediaUrl}
+                        alt={activeItem.caption ?? t("altDefault")}
+                        decoding="async"
+                        className={cn(
+                          "relative z-[1] size-full object-cover transition-transform duration-300",
+                          isFullscreen &&
+                            (classifyMediaOrientation(activeItem.width, activeItem.height) ===
+                            "landscape"
+                              ? "md:group-hover/hero:scale-[1.03]"
+                              : "md:object-contain"),
+                        )}
+                      />
+                    </>
                   ) : (
                     <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
                       <Film className="size-5 opacity-80" />
@@ -2043,6 +2069,10 @@ export function MomentMap({
           <DialogPrimitive.Content
             aria-describedby={undefined}
             onEscapeKeyDown={(e) => {
+              if (modalOpen || shareTarget !== null) {
+                e.preventDefault();
+                return;
+              }
               if (rewindPhase !== "idle") {
                 e.preventDefault();
                 handleCloseRewind();
@@ -2050,6 +2080,12 @@ export function MomentMap({
                 e.preventDefault();
                 handleDismissPreview();
               }
+            }}
+            onInteractOutside={(e) => {
+              if (modalOpen || shareTarget !== null) e.preventDefault();
+            }}
+            onFocusOutside={(e) => {
+              if (modalOpen || shareTarget !== null) e.preventDefault();
             }}
             className="bg-background fixed inset-0 z-40 h-dvh w-full outline-none"
           >

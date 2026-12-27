@@ -92,6 +92,7 @@ import {
 } from "@/lib/upload-limits";
 import type { AppRouter } from "@/server/trpc/routers/_app";
 import { useTRPC, useTRPCClient } from "@/trpc/client";
+import { ChatShareSheet } from "./chat-share-sheet";
 import { useLocationSharing } from "./location-context";
 import { BulkMetaActionBar } from "./memories/bulk-meta-action-bar";
 import { buildStoryChapters } from "./memories/editorial-layout";
@@ -166,6 +167,7 @@ export function MomentFeed({
   } | null>(null);
   const [dismissedInitialMoment, setDismissedInitialMoment] = useState(false);
   const [editing, setEditing] = useState<EditableMoment | null>(null);
+  const [sharingMoment, setSharingMoment] = useState<EditableMoment | null>(null);
   const [syncWindow, setSyncWindow] = useState<LocationSyncWindowMinutes>(
     DEFAULT_LOCATION_SYNC_WINDOW_MINUTES,
   );
@@ -499,11 +501,27 @@ export function MomentFeed({
     [moments, sort, userTimeZone, fmt, t],
   );
 
+  const needsDeepLinkFallback =
+    Boolean(initialMomentId) &&
+    initialView !== "map" &&
+    !dismissedInitialMoment &&
+    !listQuery.isPending &&
+    !moments.some((m) => m.id === initialMomentId);
+
+  const deepLinkMomentQuery = useQuery({
+    ...trpc.moment.byId.queryOptions({ id: initialMomentId ?? "" }),
+    enabled: needsDeepLinkFallback,
+  });
+
   const initialLightboxState = useMemo(() => {
     if (!initialMomentId || initialView === "map" || dismissedInitialMoment) return null;
     const idx = moments.findIndex((m) => m.id === initialMomentId);
-    return idx >= 0 ? { items: moments, index: idx } : null;
-  }, [initialMomentId, initialView, dismissedInitialMoment, moments]);
+    if (idx >= 0) return { items: moments, index: idx };
+    if (deepLinkMomentQuery.data) {
+      return { items: [deepLinkMomentQuery.data], index: 0 };
+    }
+    return null;
+  }, [initialMomentId, initialView, dismissedInitialMoment, moments, deepLinkMomentQuery.data]);
 
   const activeLightboxState = lightboxState ?? initialLightboxState;
 
@@ -1103,7 +1121,7 @@ export function MomentFeed({
             points={mapQuery.data ?? []}
             focusMomentId={focusMomentId}
             autoRewindMomentId={initialRewindMomentId ?? null}
-            modalOpen={lightboxState !== null || editing !== null}
+            modalOpen={lightboxState !== null || editing !== null || sharingMoment !== null}
             onFocusHandled={() => setFocusMomentId(null)}
             onOpenMoment={openMapLightbox}
             onEditMoment={handleEditMoment}
@@ -1274,6 +1292,14 @@ export function MomentFeed({
         onFlag={(item, fields) => {
           flagMutation.mutate({ id: item.id, fields });
         }}
+        onShareToChat={(item) => {
+          const found = activeLightboxState?.items.find((m) => m.id === item.id) ?? null;
+          if (found) {
+            setLightboxState(null);
+            setDismissedInitialMoment(true);
+            setSharingMoment(found);
+          }
+        }}
         onShowOnMap={(item) => {
           if (item.lat == null || item.lng == null) return;
           setLightboxState(null);
@@ -1335,6 +1361,12 @@ export function MomentFeed({
           </div>
         </DrawerContent>
       </Drawer>
+
+      <ChatShareSheet
+        target={sharingMoment ? { kind: "moment", moment: sharingMoment } : null}
+        timeZone={userTimeZone}
+        onClose={() => setSharingMoment(null)}
+      />
     </section>
   );
 }

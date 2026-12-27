@@ -282,10 +282,13 @@
     "replyMomentShare": "Shared memory",
     "replyTripShare": "Shared trip",
     "shareMomentBadge": "Memory map",
+    "shareMemoryBadge": "Memory",
     "shareTripBadge": "Travel rewind",
     "shareUntitledPlace": "Saved place",
+    "shareUntitledMemory": "Saved memory",
     "shareUntitledTrip": "Our trip",
     "shareOpenOnMap": "View on map",
+    "shareOpenInMemories": "View in memories",
     "shareOpenRewind": "Play rewind",
     "shareDeletedMoment": "This memory was deleted",
     "shareDeletedTrip": "This trip was deleted",
@@ -950,7 +953,8 @@
     "reportDate": "Date",
     "reportLocation": "Location",
     "reportBoth": "Both",
-    "saveToMemories": "Save to Memories"
+    "saveToMemories": "Save to Memories",
+    "shareToChat": "Share to chat"
   },
   "locationPicker": {
     "tapHint": "Search a place or tap the map",

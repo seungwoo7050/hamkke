@@ -902,7 +902,7 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
   });
 
   describe("추억·여행 리와인드 공유 카드(shareMoment / shareTrip)", () => {
-    it("shareMoment는 presigned GET URL(thumbUrl 우선)과 경량 스냅샷을 반환하고 타 스페이스·레이트 리밋을 검증한다", async () => {
+    it("shareMoment는 presigned GET URL(thumbUrl 우선)과 경량 스냅샷(hasLocation·width/height)을 반환하고 타 스페이스·레이트 리밋을 검증한다", async () => {
       const callerA = await callerFor(userAId);
       const moment = await prisma.moment.create({
         data: {
@@ -913,8 +913,26 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
           mediaKind: "image",
           mediaSize: 4096,
           placeName: "남산타워",
+          lat: 37.5512,
+          lng: 126.9882,
+          width: 1200,
+          height: 900,
           caption: "서울 야경이 예쁘던 밤",
           takenAt: new Date("2026-05-01T12:00:00.000Z"),
+        },
+      });
+      const noLocMoment = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/portrait.jpg`,
+          thumbUrl: `moments/${spaceId}/t/portrait.webp`,
+          mediaKind: "image",
+          mediaSize: 3000,
+          width: 900,
+          height: 1200,
+          caption: "집에서 찍은 세로 사진",
+          takenAt: new Date("2026-05-02T12:00:00.000Z"),
         },
       });
 
@@ -932,12 +950,78 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
         caption: "서울 야경이 예쁘던 밤",
         mediaKind: "image",
         thumbIsVideo: false,
+        hasLocation: true,
+        width: 1200,
+        height: 900,
         isDeleted: false,
       });
       if (shared.share?.kind === "moment") {
         expect(shared.share.thumbUrl).toContain(`/moments/${spaceId}/t/thumb.webp`);
         expect(shared.share.thumbUrl).toContain("X-Amz-Signature=");
       }
+
+      const sharedNoLoc = await callerA.chat.shareMoment({ momentId: noLocMoment.id });
+      expect(sharedNoLoc.share).toMatchObject({
+        kind: "moment",
+        momentId: noLocMoment.id,
+        hasLocation: false,
+        width: 900,
+        height: 1200,
+        isDeleted: false,
+      });
+
+      // hasLocation이 없는 레거시 스냅샷(원본 삭제)은 placeName 유무로 안전 폴백한다.
+      await prisma.message.createMany({
+        data: [
+          {
+            spaceId,
+            senderId: userAId,
+            type: "moment_share",
+            content: "",
+            sharePayload: {
+              momentId: "deleted-with-place",
+              placeName: "성수동",
+              takenAt: null,
+              takenAtPrecision: "exact",
+              caption: null,
+              mediaKind: "image",
+            },
+          },
+          {
+            spaceId,
+            senderId: userAId,
+            type: "moment_share",
+            content: "",
+            sharePayload: {
+              momentId: "deleted-no-place",
+              placeName: null,
+              takenAt: null,
+              takenAtPrecision: "exact",
+              caption: null,
+              mediaKind: "image",
+            },
+          },
+        ],
+      });
+      const listed = await callerA.chat.list({ limit: 10 });
+      const withPlace = listed.messages.find(
+        (m) => m.share?.kind === "moment" && m.share.momentId === "deleted-with-place",
+      );
+      const noPlace = listed.messages.find(
+        (m) => m.share?.kind === "moment" && m.share.momentId === "deleted-no-place",
+      );
+      expect(withPlace?.share).toMatchObject({ isDeleted: true, hasLocation: true });
+      expect(noPlace?.share).toMatchObject({ isDeleted: true, hasLocation: false });
+
+      // moment.byId 및 mapPoints width/height 조회 검증
+      const fetchedById = await callerA.moment.byId({ id: noLocMoment.id });
+      expect(fetchedById).toMatchObject({ id: noLocMoment.id, width: 900, height: 1200 });
+      const mapPoints = await callerA.moment.mapPoints();
+      expect(mapPoints.find((p) => p.id === moment.id)).toMatchObject({
+        id: moment.id,
+        width: 1200,
+        height: 900,
+      });
 
       // 타 스페이스 순간 공유 거부
       const otherSpace = await prisma.space.create({

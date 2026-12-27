@@ -16,6 +16,8 @@ export type RewindMomentInput = {
   mediaKind: "image" | "video";
   mediaUrl: string;
   thumbUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
   caption: string | null;
 };
 
