@@ -1430,57 +1430,46 @@ export function ChatView() {
                                         {share.comment}
                                       </p>
                                     )}
-                                    <div className="mt-1 flex items-center justify-between pt-0.5 text-xs font-semibold">
-                                      <span
-                                        className={
-                                          share.isDeleted
-                                            ? "text-muted-foreground font-normal"
-                                            : "text-primary"
-                                        }
+                                    {share.isDeleted ? (
+                                      <div className="mt-1 flex items-center justify-between pt-0.5 text-xs">
+                                        <span className="text-muted-foreground font-normal">
+                                          {t("shareDeletedMoment")}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          router.push(buildMomentShareDeepLink(share.momentId));
+                                        }}
+                                        className="bg-muted/60 hover:bg-muted text-primary mt-1.5 flex w-full touch-manipulation items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors active:scale-[0.98]"
                                       >
-                                        {share.isDeleted
-                                          ? t("shareDeletedMoment")
-                                          : t("shareOpenOnMap")}
-                                      </span>
-                                      {!share.isDeleted && (
+                                        <span>{t("shareOpenOnMap")}</span>
                                         <ChevronRight className="text-primary size-3.5" />
-                                      )}
-                                    </div>
+                                      </button>
+                                    )}
                                   </div>
                                 </>
                               );
 
-                              if (share.isDeleted) {
-                                return (
-                                  <div
-                                    onClick={() =>
-                                      setActiveMessageId((prev) =>
-                                        prev === message.id ? null : message.id,
-                                      )
-                                    }
-                                    className={cn(
-                                      "border-border/80 bg-card/70 w-64 cursor-pointer overflow-hidden rounded-2xl border opacity-75",
-                                      corners,
-                                    )}
-                                  >
-                                    {cardBody}
-                                  </div>
-                                );
-                              }
-
                               return (
-                                <button
-                                  type="button"
+                                <div
                                   onClick={() =>
-                                    router.push(buildMomentShareDeepLink(share.momentId))
+                                    setActiveMessageId((prev) =>
+                                      prev === message.id ? null : message.id,
+                                    )
                                   }
                                   className={cn(
-                                    "border-border/80 bg-card shadow-soft hover:bg-card/90 w-64 touch-manipulation overflow-hidden rounded-2xl border text-left transition-transform active:scale-[0.99]",
+                                    "border-border/80 w-64 cursor-pointer overflow-hidden rounded-2xl border text-left",
+                                    share.isDeleted
+                                      ? "bg-card/70 opacity-75"
+                                      : "bg-card shadow-soft",
                                     corners,
                                   )}
                                 >
                                   {cardBody}
-                                </button>
+                                </div>
                               );
                             })()
                           ) : message.type === "trip_share" && message.share?.kind === "trip" ? (
@@ -1559,57 +1548,46 @@ export function ChatView() {
                                         {share.comment}
                                       </p>
                                     )}
-                                    <div className="mt-1 flex items-center justify-between pt-0.5 text-xs font-semibold">
-                                      <span
-                                        className={
-                                          share.isDeleted
-                                            ? "text-muted-foreground font-normal"
-                                            : "text-primary"
-                                        }
+                                    {share.isDeleted ? (
+                                      <div className="mt-1 flex items-center justify-between pt-0.5 text-xs">
+                                        <span className="text-muted-foreground font-normal">
+                                          {t("shareDeletedTrip")}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          router.push(buildTripShareDeepLink(share.anchorMomentId));
+                                        }}
+                                        className="bg-muted/60 hover:bg-muted text-primary mt-1.5 flex w-full touch-manipulation items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors active:scale-[0.98]"
                                       >
-                                        {share.isDeleted
-                                          ? t("shareDeletedTrip")
-                                          : t("shareOpenRewind")}
-                                      </span>
-                                      {!share.isDeleted && (
+                                        <span>{t("shareOpenRewind")}</span>
                                         <ChevronRight className="text-primary size-3.5" />
-                                      )}
-                                    </div>
+                                      </button>
+                                    )}
                                   </div>
                                 </>
                               );
 
-                              if (share.isDeleted) {
-                                return (
-                                  <div
-                                    onClick={() =>
-                                      setActiveMessageId((prev) =>
-                                        prev === message.id ? null : message.id,
-                                      )
-                                    }
-                                    className={cn(
-                                      "border-border/80 bg-card/70 w-64 cursor-pointer overflow-hidden rounded-2xl border opacity-75",
-                                      corners,
-                                    )}
-                                  >
-                                    {cardBody}
-                                  </div>
-                                );
-                              }
-
                               return (
-                                <button
-                                  type="button"
+                                <div
                                   onClick={() =>
-                                    router.push(buildTripShareDeepLink(share.anchorMomentId))
+                                    setActiveMessageId((prev) =>
+                                      prev === message.id ? null : message.id,
+                                    )
                                   }
                                   className={cn(
-                                    "border-border/80 bg-card shadow-soft hover:bg-card/90 w-64 touch-manipulation overflow-hidden rounded-2xl border text-left transition-transform active:scale-[0.99]",
+                                    "border-border/80 w-64 cursor-pointer overflow-hidden rounded-2xl border text-left",
+                                    share.isDeleted
+                                      ? "bg-card/70 opacity-75"
+                                      : "bg-card shadow-soft",
                                     corners,
                                   )}
                                 >
                                   {cardBody}
-                                </button>
+                                </div>
                               );
                             })()
                           ) : (

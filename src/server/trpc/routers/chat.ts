@@ -150,7 +150,15 @@ async function resolveShareForRow(
     if (!parsed.success) return null;
     const snap = parsed.data;
     const anchorLive = liveMomentMap.get(snap.anchorMomentId);
-    if (!anchorLive) {
+
+    const coverRows: LiveMomentRow[] = [];
+    for (const id of snap.coverMomentIds) {
+      const hit = liveMomentMap.get(id);
+      if (hit) coverRows.push(hit);
+    }
+
+    const effectiveAnchor = anchorLive ?? coverRows[0] ?? null;
+    if (!effectiveAnchor) {
       return {
         kind: "trip",
         anchorMomentId: snap.anchorMomentId,
@@ -167,12 +175,7 @@ async function resolveShareForRow(
       };
     }
 
-    const coverRows: LiveMomentRow[] = [];
-    for (const id of snap.coverMomentIds) {
-      const hit = liveMomentMap.get(id);
-      if (hit) coverRows.push(hit);
-    }
-    if (coverRows.length === 0) coverRows.push(anchorLive);
+    if (coverRows.length === 0) coverRows.push(effectiveAnchor);
 
     const thumbs: ResolvedTripShareThumb[] = await Promise.all(
       coverRows.map(async (m) => ({
@@ -184,7 +187,7 @@ async function resolveShareForRow(
 
     return {
       kind: "trip",
-      anchorMomentId: snap.anchorMomentId,
+      anchorMomentId: effectiveAnchor.id,
       comment,
       title: snap.title,
       startAt: snap.startAt,

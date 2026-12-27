@@ -77,18 +77,19 @@ test("지도 순간·여행 리와인드를 채팅 공유 카드로 보내고 �
   await page.getByRole("button", { name: "채팅으로 이동" }).click();
 
   await expect(page).toHaveURL(/\/home\/chat$/);
-  const momentCard = page.getByRole("button", { name: /지도에서 보기/ });
-  await expect(momentCard).toBeVisible();
-  await expect(momentCard.getByText("여기 야경 진짜 좋았지")).toBeVisible();
+  await expect(page.getByText("여기 야경 진짜 좋았지")).toBeVisible();
+  const momentCta = page.getByRole("button", { name: "지도에서 보기" });
+  await expect(momentCta).toBeVisible();
 
-  // 공유 카드 말풍선에서는 "추억에 담기" 액션이 숨겨져야 한다.
-  await page.getByRole("button", { name: "리액션 및 더보기" }).last().click();
+  // 살아있는 공유 카드 본문을 탭하면 페이지 이동 없이 액션바(답장·리액션·삭제)가 열리고, "추억에 담기"는 숨겨진다.
+  await page.getByText("여기 야경 진짜 좋았지").click();
+  await expect(page).toHaveURL(/\/home\/chat$/);
   await expect(page.getByRole("button", { name: "답장" })).toBeVisible();
   await expect(page.getByRole("button", { name: "추억에 담기" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  // 2) moment_share 카드 탭 -> 지도 핀 포커스 + 미리보기 복귀
-  await momentCard.click();
+  // 2) moment_share 하단 CTA 버튼 탭 -> 지도 핀 포커스 + 미리보기 복귀
+  await momentCta.click();
   await expect(page).toHaveURL(/\/home\/memories\?moment=.*&view=map/);
   await expect(page.getByRole("tab", { name: "지도" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "채팅에 공유" })).toBeVisible();
@@ -104,11 +105,11 @@ test("지도 순간·여행 리와인드를 채팅 공유 카드로 보내고 �
   await page.getByRole("button", { name: "채팅으로 이동" }).click();
 
   await expect(page).toHaveURL(/\/home\/chat$/);
-  const tripCard = page.getByRole("button", { name: /리와인드 재생/ });
-  await expect(tripCard).toBeVisible();
-  await expect(tripCard.getByText("서울 데이트 코스 다시 보자")).toBeVisible();
+  await expect(page.getByText("서울 데이트 코스 다시 보자")).toBeVisible();
+  const tripCta = page.getByRole("button", { name: "리와인드 재생" });
+  await expect(tripCta).toBeVisible();
 
-  await tripCard.click();
+  await tripCta.click();
   await expect(page).toHaveURL(new RegExp(`/home/memories\\?rewind=${m1}$`));
   await expect(page.getByRole("button", { name: "이 여행 채팅에 공유" })).toBeVisible();
 

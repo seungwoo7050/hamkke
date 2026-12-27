@@ -1047,8 +1047,25 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
       });
       expect(replyToTrip.replyTo?.previewThumbUrl).toContain("X-Amz-Signature=");
 
-      // 원본 삭제 후에도 list는 에러 없이 isDeleted: true + 스냅샷으로 폴백한다.
-      await prisma.moment.deleteMany({ where: { id: { in: [m1.id, m2.id] } } });
+      // anchorMomentId(m1)만 삭제되고 coverMoment(m2)가 살아있으면 대체 앵커(m2)로 복구된다.
+      await prisma.moment.delete({ where: { id: m1.id } });
+      const listedPartial = await callerB.chat.list({ limit: 10 });
+      const foundPartial = listedPartial.messages.find((m) => m.id === sharedTrip.id);
+      expect(foundPartial?.share).toMatchObject({
+        kind: "trip",
+        anchorMomentId: m2.id,
+        comment: "서울 데이트 다시 보자",
+        title: "남산타워",
+        isDeleted: false,
+      });
+      if (foundPartial?.share?.kind === "trip") {
+        expect(foundPartial.share.thumbs).toHaveLength(1);
+        expect(foundPartial.share.thumbs[0]?.momentId).toBe(m2.id);
+        expect(foundPartial.share.thumbs[0]?.url).toContain("X-Amz-Signature=");
+      }
+
+      // 전부 삭제된 후에도 list는 에러 없이 isDeleted: true + 스냅샷으로 폴백한다.
+      await prisma.moment.delete({ where: { id: m2.id } });
       const listed = await callerB.chat.list({ limit: 10 });
       const foundTrip = listed.messages.find((m) => m.id === sharedTrip.id);
       expect(foundTrip?.share).toMatchObject({
