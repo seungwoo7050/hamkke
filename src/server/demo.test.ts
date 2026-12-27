@@ -127,6 +127,25 @@ describe("데모 모드 및 봇 파트너", () => {
       await expect(
         caller.moment.createUploadUrl({ contentType: "image/png", size: 1024 }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      // 5) 순간 공유 시 데모 봇이 현재 언어로 반응한다
+      const demoMoment = await prisma.moment.create({
+        data: {
+          spaceId: demo.spaceId,
+          uploaderId: demo.userId,
+          mediaUrl: `moments/${demo.spaceId}/demo-1.jpg`,
+          mediaKind: "image",
+          placeName: "Central Park",
+        },
+      });
+      await caller.chat.shareMoment({ momentId: demoMoment.id, comment: "Remember this?" });
+      const latestMsgs = await prisma.message.findMany({
+        where: { spaceId: demo.spaceId },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+      });
+      expect(latestMsgs[0]?.senderId).toBe(demo.botId);
+      expect(HANGUL.test(latestMsgs[0]?.content ?? "")).toBe(false);
     } finally {
       await deleteDemoAccount(demo.userId);
     }

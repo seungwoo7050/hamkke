@@ -261,6 +261,32 @@ const BOT_QUESTION_REACTION: Record<Locale, string> = {
   en: "Just read your answer to today's question — it really warmed my heart!",
 };
 
+const BOT_SHARE_REPLIES: Record<
+  "moment_share" | "trip_share",
+  Record<Locale, readonly string[]>
+> = {
+  moment_share: {
+    ko: [
+      "이 사진 볼 때마다 그때 기분이 살아나네. 보내줘서 고마워!",
+      "여기 진짜 좋았지! 우리 조만간 또 이런 데 가자.",
+    ],
+    en: [
+      "Seeing this photo brings back that whole moment. Thanks for sharing!",
+      "I loved this spot! Let's go somewhere like this again soon.",
+    ],
+  },
+  trip_share: {
+    ko: [
+      "우리 여행 리와인드 보니까 벌써 다음 여행도 같이 가고 싶다!",
+      "발자취 따라가니까 그때 기억이 하나하나 다 떠오르네. 진짜 좋았어.",
+    ],
+    en: [
+      "Watching our trip rewind makes me want to plan our next getaway already!",
+      "Tracing those stops brings every single memory right back.",
+    ],
+  },
+};
+
 /**
  * 방문자의 메시지 내용과 현재 언어(ko/en)에 맞춰 규칙 기반 파트너 답장을 고른다.
  * 외부 LLM 없이 결정론적으로 동작해 데모 환경에서도 비용·지연이 없다.
@@ -570,6 +596,7 @@ export async function replyAsDemoBotToChat(params: {
   senderId: string;
   content: string;
   locale: string | null | undefined;
+  kind?: "text" | "moment_share" | "trip_share";
 }) {
   const bot = await findDemoBotPartner(params.spaceId, params.senderId);
   if (!bot) return null;
@@ -588,7 +615,12 @@ export async function replyAsDemoBotToChat(params: {
   const count = await prisma.message.count({
     where: { spaceId: params.spaceId, senderId: bot.id },
   });
-  const replyText = pickBotChatReply(params.content, locale, count);
+  const replyText =
+    params.kind === "moment_share" || params.kind === "trip_share"
+      ? BOT_SHARE_REPLIES[params.kind][locale][
+          count % BOT_SHARE_REPLIES[params.kind][locale].length
+        ]!
+      : pickBotChatReply(params.content, locale, count);
   const reply = await prisma.message.create({
     data: {
       spaceId: params.spaceId,
@@ -598,7 +630,12 @@ export async function replyAsDemoBotToChat(params: {
       createdAt: new Date(Date.now() + 200),
     },
   });
-  await broadcastToSpace(params.spaceId, "message", reply);
+  await broadcastToSpace(params.spaceId, "message", {
+    ...reply,
+    replyTo: null,
+    reactions: [],
+    share: null,
+  });
   return reply;
 }
 

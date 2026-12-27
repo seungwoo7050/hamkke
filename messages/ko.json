@@ -852,6 +852,8 @@
     "image": "사진을 보냈어요",
     "voice": "음성 메시지를 보냈어요",
     "video": "영상을 보냈어요",
+    "momentShare": "추억을 공유했어요",
+    "tripShare": "여행 리와인드를 공유했어요",
     "locationNotice": "지난 {days}일 동안 {name}에게 내 위치가 {count}번 보였어요. 거리·날씨·도착 알림에 쓰였어요.",
     "geofence": "상대방이 \"{label}\"에 도착했어요",
     "questionAnswered": "{nameSubj} 오늘의 질문에 답했어요",

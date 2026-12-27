@@ -900,4 +900,230 @@ describe("chat 라우터 (통합)", { timeout: 30_000 }, () => {
       });
     });
   });
+
+  describe("추억·여행 리와인드 공유 카드(shareMoment / shareTrip)", () => {
+    it("shareMoment는 presigned GET URL(thumbUrl 우선)과 경량 스냅샷을 반환하고 타 스페이스·레이트 리밋을 검증한다", async () => {
+      const callerA = await callerFor(userAId);
+      const moment = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/origin.jpg`,
+          thumbUrl: `moments/${spaceId}/t/thumb.webp`,
+          mediaKind: "image",
+          mediaSize: 4096,
+          placeName: "남산타워",
+          caption: "서울 야경이 예쁘던 밤",
+          takenAt: new Date("2026-05-01T12:00:00.000Z"),
+        },
+      });
+
+      const shared = await callerA.chat.shareMoment({
+        momentId: moment.id,
+        comment: "이날 기억나?",
+      });
+      expect(shared.type).toBe("moment_share");
+      expect(shared.mediaSize).toBeNull();
+      expect(shared.share).toMatchObject({
+        kind: "moment",
+        momentId: moment.id,
+        comment: "이날 기억나?",
+        placeName: "남산타워",
+        caption: "서울 야경이 예쁘던 밤",
+        mediaKind: "image",
+        thumbIsVideo: false,
+        isDeleted: false,
+      });
+      if (shared.share?.kind === "moment") {
+        expect(shared.share.thumbUrl).toContain(`/moments/${spaceId}/t/thumb.webp`);
+        expect(shared.share.thumbUrl).toContain("X-Amz-Signature=");
+      }
+
+      // 타 스페이스 순간 공유 거부
+      const otherSpace = await prisma.space.create({
+        data: {
+          inviteCode: randomUUID().slice(0, 6),
+          inviteCodeExpiresAt: new Date(Date.now() + 3_600_000),
+          status: "active",
+        },
+      });
+      const foreignMoment = await prisma.moment.create({
+        data: {
+          spaceId: otherSpace.id,
+          uploaderId: userAId,
+          mediaUrl: `moments/${otherSpace.id}/foreign.jpg`,
+          mediaKind: "image",
+        },
+      });
+      try {
+        await expect(
+          callerA.chat.shareMoment({ momentId: foreignMoment.id }),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      } finally {
+        await prisma.moment.delete({ where: { id: foreignMoment.id } });
+        await prisma.space.delete({ where: { id: otherSpace.id } });
+      }
+
+      // 레이트 리밋 검증
+      await prisma.rateLimitHit.createMany({
+        data: Array.from({ length: 60 }, () => ({ bucket: "chat.send", subject: userAId })),
+      });
+      await expect(callerA.chat.shareMoment({ momentId: moment.id })).rejects.toMatchObject({
+        code: "TOO_MANY_REQUESTS",
+      });
+    });
+
+    it("shareTrip은 anchorMomentId와 대표 썸네일 1~3개를 저장·발급하고 원본 삭제 시 스냅샷으로 폴백한다", async () => {
+      const callerA = await callerFor(userAId);
+      const callerB = await callerFor(userBId);
+
+      const m1 = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/trip-1.jpg`,
+          thumbUrl: `moments/${spaceId}/t/trip-1.webp`,
+          mediaKind: "image",
+          mediaSize: 2048,
+          lat: 37.5512,
+          lng: 126.9882,
+          placeName: "남산타워",
+          takenAt: new Date("2026-05-01T03:00:00.000Z"),
+        },
+      });
+      const m2 = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userBId,
+          mediaUrl: `moments/${spaceId}/trip-2.jpg`,
+          mediaKind: "image",
+          mediaSize: 3072,
+          lat: 37.5446,
+          lng: 127.056,
+          placeName: "성수동",
+          takenAt: new Date("2026-05-01T05:00:00.000Z"),
+        },
+      });
+
+      const sharedTrip = await callerA.chat.shareTrip({
+        anchorMomentId: m1.id,
+        comment: "서울 데이트 다시 보자",
+        title: "남산타워",
+        startAt: "2026-05-01T03:00:00.000Z",
+        endAt: "2026-05-01T05:00:00.000Z",
+        momentCount: 2,
+        stopCount: 2,
+        totalDistanceKm: 6.1,
+        coverMomentIds: [m1.id, m2.id],
+      });
+
+      expect(sharedTrip.type).toBe("trip_share");
+      expect(sharedTrip.mediaSize).toBeNull();
+      expect(sharedTrip.share).toMatchObject({
+        kind: "trip",
+        anchorMomentId: m1.id,
+        comment: "서울 데이트 다시 보자",
+        title: "남산타워",
+        momentCount: 2,
+        stopCount: 2,
+        totalDistanceKm: 6.1,
+        isDeleted: false,
+      });
+      if (sharedTrip.share?.kind === "trip") {
+        expect(sharedTrip.share.thumbs).toHaveLength(2);
+        expect(sharedTrip.share.thumbs[0]?.url).toContain("X-Amz-Signature=");
+      }
+
+      // 답장 미리보기(formatReplyPreview) 검증
+      const replyToTrip = await callerB.chat.send({
+        content: "또 가고 싶다!",
+        replyToId: sharedTrip.id,
+      });
+      expect(replyToTrip.replyTo).toMatchObject({
+        id: sharedTrip.id,
+        senderId: userAId,
+        type: "trip_share",
+        previewText: "서울 데이트 다시 보자",
+      });
+      expect(replyToTrip.replyTo?.previewThumbUrl).toContain("X-Amz-Signature=");
+
+      // 원본 삭제 후에도 list는 에러 없이 isDeleted: true + 스냅샷으로 폴백한다.
+      await prisma.moment.deleteMany({ where: { id: { in: [m1.id, m2.id] } } });
+      const listed = await callerB.chat.list({ limit: 10 });
+      const foundTrip = listed.messages.find((m) => m.id === sharedTrip.id);
+      expect(foundTrip?.share).toMatchObject({
+        kind: "trip",
+        anchorMomentId: m1.id,
+        comment: "서울 데이트 다시 보자",
+        title: "남산타워",
+        thumbs: [],
+        isDeleted: true,
+      });
+      const foundReply = listed.messages.find((m) => m.id === replyToTrip.id);
+      expect(foundReply?.replyTo?.previewThumbUrl).toBeNull();
+      expect(foundReply?.replyTo?.previewText).toBe("서울 데이트 다시 보자");
+    });
+
+    it("공유 카드 삭제 시 원본 R2를 건드리지 않고, promoteToMoment 제외 및 autoPruneChatMedia 제외를 보장한다", async () => {
+      await prisma.space.update({
+        where: { id: spaceId },
+        data: { autoPruneChatMedia: true },
+      });
+
+      const moment = await prisma.moment.create({
+        data: {
+          spaceId,
+          uploaderId: userAId,
+          mediaUrl: `moments/${spaceId}/keep-origin.jpg`,
+          mediaKind: "image",
+          mediaSize: 600 * 1024 * 1024,
+          placeName: "한강",
+        },
+      });
+      const caller = await callerFor(userAId);
+      const shared = await caller.chat.shareMoment({
+        momentId: moment.id,
+        comment: "지우지 말아줘",
+      });
+
+      // promoteToMoment는 공유 카드에 대해 NOT_FOUND를 반환한다.
+      await expect(caller.chat.promoteToMoment({ messageId: shared.id })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+
+      // 공유 카드는 추가 저장 용량 0B다.
+      expect(await storageUsage(spaceId)).toEqual({
+        total: 600 * 1024 * 1024,
+        photos: 600 * 1024 * 1024,
+        chatOnly: 0,
+      });
+
+      // 오래된 채팅 전용 미디어 300MB + 신규 200MB 업로드 시 autoPruneChatMedia가 돌아도
+      // 공유 카드는 절대 삭제되지 않는다.
+      const oldChat = await prisma.message.create({
+        data: {
+          spaceId,
+          senderId: userAId,
+          type: "image",
+          content: `messages/${spaceId}/old-prune.jpg`,
+          mediaSize: 300 * 1024 * 1024,
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      });
+      const res = await reclaimStorageIfNeeded(
+        spaceId,
+        200 * 1024 * 1024,
+        "ko",
+        prisma,
+        async (keys) => keys.length,
+      );
+      expect(res.prunedMessageIds).toEqual([oldChat.id]);
+      expect(await prisma.message.findUnique({ where: { id: shared.id } })).not.toBeNull();
+
+      // 공유 카드 삭제 시 원본 Moment와 무관하게 DB 행만 안전하게 삭제된다.
+      const del = await caller.chat.delete({ id: shared.id });
+      expect(del).toEqual({ ok: true, deleted: true });
+      expect(await prisma.moment.findUnique({ where: { id: moment.id } })).not.toBeNull();
+    });
+  });
 });

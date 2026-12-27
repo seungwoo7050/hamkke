@@ -852,6 +852,8 @@
     "image": "Sent a photo",
     "voice": "Sent a voice message",
     "video": "Sent a video",
+    "momentShare": "Shared a memory",
+    "tripShare": "Shared a travel rewind",
     "locationNotice": "In the last {days} days, {name} was shown your location {count, plural, one {# time} other {# times}}, for distance, weather and arrival alerts.",
     "geofence": "Your person just got to \"{label}\"",
     "questionAnswered": "{name} answered today's question",

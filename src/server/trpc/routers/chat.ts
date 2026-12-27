@@ -1,10 +1,24 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
 import { translator } from "@/i18n/server";
 import { chatReactionEmojiSchema, type ChatMessageReaction } from "@/lib/chat-reactions";
+import {
+  buildTripShareSnapshotFromTrip,
+  collectShareMomentIds,
+  momentShareSnapshotSchema,
+  SHARE_COMMENT_MAX_LENGTH,
+  tripShareSnapshotSchema,
+  truncateShareText,
+  type MomentShareSnapshot,
+  type ResolvedChatShare,
+  type ResolvedTripShareThumb,
+  type TripShareSnapshot,
+} from "@/lib/chat-share";
 import { prisma } from "@/lib/prisma";
 import { sendPushToSpacePartner } from "@/lib/push";
 import { createDownloadUrl, createUploadUrl, promoteUpload } from "@/lib/r2";
+import { buildMomentToTripStopMap, segmentTravelTrips } from "@/lib/travel-rewind";
 import {
   FILE_HASH_REGEX,
   IMAGE_TYPES,
@@ -32,6 +46,11 @@ const ALLOWED_AUDIO_TYPES = ["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg
 const fileHashSchema = z.string().regex(FILE_HASH_REGEX);
 
 type MediaType = "image" | "voice" | "video";
+type ShareableMessageType = "text" | MediaType | "moment_share" | "trip_share";
+
+function isDirectMediaType(type: string): type is MediaType {
+  return type === "image" || type === "video" || type === "voice";
+}
 
 // 메시지 종류마다 받는 형식과 푸시 문구. 등록할 때 R2에 실제로 올라간 형식이 이 목록에
 // 있어야 한다 - 사진 주소를 받아 영상을 올리는 식으로 종류를 속일 수 없다.
@@ -43,28 +62,165 @@ const MEDIA: Record<MediaType, { types: readonly string[]; push: `push.${MediaTy
 
 // image/voice/video 메시지는 content에 R2 오브젝트 키를 저장하고, 표시할 때만
 // 짧게 유효한 signed URL로 즉석 변환한다(ARCHITECTURE.md §10 - 영구 public
-// URL 금지).
+// URL 금지). text·moment_share·trip_share는 그대로 반환한다.
 async function resolveContent(message: { type: string; content: string }) {
-  if (message.type === "text") return message.content;
+  if (!isDirectMediaType(message.type)) return message.content;
   return createDownloadUrl(message.content);
+}
+
+type LiveMomentRow = {
+  id: string;
+  mediaUrl: string;
+  thumbUrl: string | null;
+  mediaKind: "image" | "video";
+  caption: string | null;
+  takenAt: Date | null;
+  takenAtPrecision: "exact" | "dateOnly";
+  createdAt: Date;
+  placeName: string | null;
+};
+
+async function fetchLiveMomentMap(
+  spaceId: string,
+  momentIds: string[],
+): Promise<Map<string, LiveMomentRow>> {
+  if (momentIds.length === 0) return new Map();
+  const rows = await prisma.moment.findMany({
+    where: { spaceId, id: { in: momentIds } },
+    select: {
+      id: true,
+      mediaUrl: true,
+      thumbUrl: true,
+      mediaKind: true,
+      caption: true,
+      takenAt: true,
+      takenAtPrecision: true,
+      createdAt: true,
+      placeName: true,
+    },
+  });
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+async function resolveShareForRow(
+  row: { type: string; content: string; sharePayload?: unknown },
+  liveMomentMap: ReadonlyMap<string, LiveMomentRow>,
+): Promise<ResolvedChatShare | null> {
+  const comment = row.content.trim() || null;
+
+  if (row.type === "moment_share") {
+    const parsed = momentShareSnapshotSchema.safeParse(row.sharePayload);
+    if (!parsed.success) return null;
+    const snap = parsed.data;
+    const live = liveMomentMap.get(snap.momentId);
+    if (!live) {
+      return {
+        kind: "moment",
+        momentId: snap.momentId,
+        comment,
+        placeName: snap.placeName,
+        takenAt: snap.takenAt,
+        takenAtPrecision: snap.takenAtPrecision,
+        caption: snap.caption,
+        mediaKind: snap.mediaKind,
+        thumbUrl: null,
+        thumbIsVideo: false,
+        isDeleted: true,
+      };
+    }
+
+    const thumbUrl = await createDownloadUrl(live.thumbUrl ?? live.mediaUrl);
+    return {
+      kind: "moment",
+      momentId: live.id,
+      comment,
+      placeName: live.placeName,
+      takenAt: (live.takenAt ?? live.createdAt).toISOString(),
+      takenAtPrecision: live.takenAt ? live.takenAtPrecision : "exact",
+      caption: truncateShareText(live.caption, 120),
+      mediaKind: live.mediaKind,
+      thumbUrl,
+      thumbIsVideo: !live.thumbUrl && live.mediaKind === "video",
+      isDeleted: false,
+    };
+  }
+
+  if (row.type === "trip_share") {
+    const parsed = tripShareSnapshotSchema.safeParse(row.sharePayload);
+    if (!parsed.success) return null;
+    const snap = parsed.data;
+    const anchorLive = liveMomentMap.get(snap.anchorMomentId);
+    if (!anchorLive) {
+      return {
+        kind: "trip",
+        anchorMomentId: snap.anchorMomentId,
+        comment,
+        title: snap.title,
+        startAt: snap.startAt,
+        endAt: snap.endAt,
+        momentCount: snap.momentCount,
+        stopCount: snap.stopCount,
+        totalDistanceKm: snap.totalDistanceKm,
+        coverMomentIds: snap.coverMomentIds,
+        thumbs: [],
+        isDeleted: true,
+      };
+    }
+
+    const coverRows: LiveMomentRow[] = [];
+    for (const id of snap.coverMomentIds) {
+      const hit = liveMomentMap.get(id);
+      if (hit) coverRows.push(hit);
+    }
+    if (coverRows.length === 0) coverRows.push(anchorLive);
+
+    const thumbs: ResolvedTripShareThumb[] = await Promise.all(
+      coverRows.map(async (m) => ({
+        momentId: m.id,
+        url: await createDownloadUrl(m.thumbUrl ?? m.mediaUrl),
+        isVideo: !m.thumbUrl && m.mediaKind === "video",
+      })),
+    );
+
+    return {
+      kind: "trip",
+      anchorMomentId: snap.anchorMomentId,
+      comment,
+      title: snap.title,
+      startAt: snap.startAt,
+      endAt: snap.endAt,
+      momentCount: snap.momentCount,
+      stopCount: snap.stopCount,
+      totalDistanceKm: snap.totalDistanceKm,
+      coverMomentIds: snap.coverMomentIds,
+      thumbs,
+      isDeleted: false,
+    };
+  }
+
+  return null;
 }
 
 type ReplyToRow = {
   id: string;
   senderId: string;
-  type: "text" | "image" | "voice" | "video";
+  type: ShareableMessageType;
   content: string;
+  sharePayload?: unknown;
 };
 
 export type ReplyPreview = {
   id: string;
   senderId: string;
-  type: "text" | "image" | "voice" | "video";
+  type: ShareableMessageType;
   previewText: string | null;
   previewThumbUrl: string | null;
 };
 
-async function formatReplyPreview(replyTo: ReplyToRow | null): Promise<ReplyPreview | null> {
+async function formatReplyPreview(
+  replyTo: ReplyToRow | null,
+  liveMomentMap: ReadonlyMap<string, LiveMomentRow> = new Map(),
+): Promise<ReplyPreview | null> {
   if (!replyTo) return null;
   if (replyTo.type === "text") {
     return {
@@ -82,6 +238,53 @@ async function formatReplyPreview(replyTo: ReplyToRow | null): Promise<ReplyPrev
       type: replyTo.type,
       previewText: null,
       previewThumbUrl: await createDownloadUrl(replyTo.content),
+    };
+  }
+  if (replyTo.type === "moment_share") {
+    const parsed = momentShareSnapshotSchema.safeParse(replyTo.sharePayload);
+    const snap = parsed.success ? parsed.data : null;
+    const live = snap ? liveMomentMap.get(snap.momentId) : undefined;
+    const previewText = truncateShareText(
+      replyTo.content.trim() ||
+        live?.placeName ||
+        snap?.placeName ||
+        live?.caption ||
+        snap?.caption,
+      120,
+    );
+    const thumbKey = live
+      ? (live.thumbUrl ?? (live.mediaKind === "image" ? live.mediaUrl : null))
+      : null;
+    return {
+      id: replyTo.id,
+      senderId: replyTo.senderId,
+      type: replyTo.type,
+      previewText,
+      previewThumbUrl: thumbKey ? await createDownloadUrl(thumbKey) : null,
+    };
+  }
+  if (replyTo.type === "trip_share") {
+    const parsed = tripShareSnapshotSchema.safeParse(replyTo.sharePayload);
+    const snap = parsed.success ? parsed.data : null;
+    const previewText = truncateShareText(replyTo.content.trim() || snap?.title, 120);
+    let thumbKey: string | null = null;
+    if (snap) {
+      for (const id of [...snap.coverMomentIds, snap.anchorMomentId]) {
+        const live = liveMomentMap.get(id);
+        if (!live) continue;
+        const candidate = live.thumbUrl ?? (live.mediaKind === "image" ? live.mediaUrl : null);
+        if (candidate) {
+          thumbKey = candidate;
+          break;
+        }
+      }
+    }
+    return {
+      id: replyTo.id,
+      senderId: replyTo.senderId,
+      type: replyTo.type,
+      previewText,
+      previewThumbUrl: thumbKey ? await createDownloadUrl(thumbKey) : null,
     };
   }
   return {
@@ -143,6 +346,7 @@ async function createAndBroadcastMediaMessage(
     content,
     replyTo: null as ReplyPreview | null,
     reactions: [] as ChatMessageReaction[],
+    share: null as ResolvedChatShare | null,
   };
 
   if (prunedMessageIds.length > 0) {
@@ -190,14 +394,20 @@ export const chatRouter = router({
           replyToId: input.replyToId ?? null,
         },
         include: {
-          replyTo: { select: { id: true, senderId: true, type: true, content: true } },
+          replyTo: {
+            select: { id: true, senderId: true, type: true, content: true, sharePayload: true },
+          },
         },
       });
 
+      const replyMomentIds = row.replyTo ? collectShareMomentIds([row.replyTo]) : [];
+      const liveMomentMap = await fetchLiveMomentMap(ctx.space.id, replyMomentIds);
+
       const message = {
         ...row,
-        replyTo: await formatReplyPreview(row.replyTo),
+        replyTo: await formatReplyPreview(row.replyTo, liveMomentMap),
         reactions: [] as ChatMessageReaction[],
+        share: null as ResolvedChatShare | null,
       };
 
       await broadcastToSpace(ctx.space.id, "message", message);
@@ -371,6 +581,7 @@ export const chatRouter = router({
         content,
         replyTo: null as ReplyPreview | null,
         reactions: [] as ChatMessageReaction[],
+        share: null as ResolvedChatShare | null,
       };
       await broadcastToSpace(ctx.space.id, "message", payload);
       await sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
@@ -491,7 +702,230 @@ export const chatRouter = router({
       });
     }),
 
+  // 지도·갤러리의 순간(Moment)을 경량 스냅샷과 함께 채팅 카드로 공유한다(추가 용량 0B).
+  shareMoment: spaceProcedure
+    .input(
+      z.object({
+        momentId: z.string().min(1),
+        comment: z.string().trim().max(SHARE_COMMENT_MAX_LENGTH).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await consumeOrThrow(chatMessageCheck(ctx.session.user.id), ctx.locale);
+
+      const moment = await prisma.moment.findFirst({
+        where: { id: input.momentId, spaceId: ctx.space.id },
+        select: {
+          id: true,
+          mediaUrl: true,
+          thumbUrl: true,
+          mediaKind: true,
+          caption: true,
+          takenAt: true,
+          takenAtPrecision: true,
+          createdAt: true,
+          placeName: true,
+        },
+      });
+      if (!moment) throw new TRPCError({ code: "NOT_FOUND" });
+
+      const snapshot: MomentShareSnapshot = {
+        momentId: moment.id,
+        placeName: moment.placeName,
+        takenAt: (moment.takenAt ?? moment.createdAt).toISOString(),
+        takenAtPrecision: moment.takenAt ? moment.takenAtPrecision : "exact",
+        caption: truncateShareText(moment.caption, 120),
+        mediaKind: moment.mediaKind,
+      };
+
+      const row = await prisma.message.create({
+        data: {
+          spaceId: ctx.space.id,
+          senderId: ctx.session.user.id,
+          type: "moment_share",
+          content: input.comment ?? "",
+          mediaSize: null,
+          fileHash: null,
+          sharePayload: snapshot as Prisma.InputJsonValue,
+        },
+      });
+
+      const liveMap = new Map<string, LiveMomentRow>([[moment.id, moment]]);
+      const message = {
+        ...row,
+        replyTo: null as ReplyPreview | null,
+        reactions: [] as ChatMessageReaction[],
+        share: await resolveShareForRow(row, liveMap),
+      };
+
+      await broadcastToSpace(ctx.space.id, "message", message);
+
+      await runAfterResponse(() =>
+        Promise.all([
+          sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
+            title: "Hamkke",
+            body: t("push.momentShare"),
+          })).catch(reportError("push.chat")),
+          replyAsDemoBotToChat({
+            spaceId: ctx.space.id,
+            senderId: ctx.session.user.id,
+            content: input.comment ?? "",
+            locale: ctx.locale,
+            kind: "moment_share",
+          }).catch(reportError("demo.chat")),
+        ]),
+      );
+
+      return message;
+    }),
+
+  // 여행 리와인드(TravelTrip)를 anchorMomentId 기반 경량 스냅샷으로 채팅에 공유한다(추가 용량 0B).
+  shareTrip: spaceProcedure
+    .input(
+      z.object({
+        anchorMomentId: z.string().min(1),
+        comment: z.string().trim().max(SHARE_COMMENT_MAX_LENGTH).optional(),
+        title: z.string().trim().max(120).nullable().optional(),
+        startAt: z.string().datetime().optional(),
+        endAt: z.string().datetime().optional(),
+        momentCount: z.number().int().positive().max(10_000).optional(),
+        stopCount: z.number().int().positive().max(10_000).optional(),
+        totalDistanceKm: z.number().min(0).max(1_000_000).optional(),
+        coverMomentIds: z.array(z.string().min(1)).min(1).max(3).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await consumeOrThrow(chatMessageCheck(ctx.session.user.id), ctx.locale);
+
+      const requestedIds = [...new Set([input.anchorMomentId, ...(input.coverMomentIds ?? [])])];
+      const liveRows = await prisma.moment.findMany({
+        where: { spaceId: ctx.space.id, id: { in: requestedIds } },
+        select: {
+          id: true,
+          mediaUrl: true,
+          thumbUrl: true,
+          mediaKind: true,
+          caption: true,
+          takenAt: true,
+          takenAtPrecision: true,
+          createdAt: true,
+          placeName: true,
+        },
+      });
+      if (liveRows.length !== requestedIds.length) {
+        throw new TRPCError({ code: "NOT_FOUND" });
+      }
+      const liveMap = new Map<string, LiveMomentRow>(liveRows.map((r) => [r.id, r]));
+
+      let snapshot: TripShareSnapshot;
+      if (
+        input.startAt !== undefined &&
+        input.endAt !== undefined &&
+        input.momentCount !== undefined &&
+        input.stopCount !== undefined &&
+        input.totalDistanceKm !== undefined &&
+        input.coverMomentIds !== undefined
+      ) {
+        snapshot = {
+          anchorMomentId: input.anchorMomentId,
+          title: input.title ?? null,
+          startAt: input.startAt,
+          endAt: input.endAt,
+          momentCount: input.momentCount,
+          stopCount: input.stopCount,
+          totalDistanceKm: Number(input.totalDistanceKm.toFixed(1)),
+          coverMomentIds: [...new Set(input.coverMomentIds)].slice(0, 3),
+        };
+      } else {
+        const located = await prisma.moment.findMany({
+          where: { spaceId: ctx.space.id, lat: { not: null }, lng: { not: null } },
+          select: {
+            id: true,
+            lat: true,
+            lng: true,
+            takenAt: true,
+            takenAtPrecision: true,
+            createdAt: true,
+            placeName: true,
+            uploaderId: true,
+            mediaKind: true,
+            mediaUrl: true,
+            thumbUrl: true,
+            caption: true,
+          },
+        });
+        const trips = segmentTravelTrips(
+          located.filter((m): m is typeof m & { lat: number; lng: number } =>
+            Boolean(m.lat !== null && m.lng !== null),
+          ),
+        );
+        const match = buildMomentToTripStopMap(trips).get(input.anchorMomentId);
+        const matchedTrip = match ? trips[match.tripIndex] : undefined;
+        if (matchedTrip) {
+          snapshot = buildTripShareSnapshotFromTrip(matchedTrip);
+          const extraIds = snapshot.coverMomentIds.filter((id) => !liveMap.has(id));
+          if (extraIds.length > 0) {
+            const extraMap = await fetchLiveMomentMap(ctx.space.id, extraIds);
+            for (const [k, v] of extraMap) liveMap.set(k, v);
+          }
+        } else {
+          const anchor = liveMap.get(input.anchorMomentId)!;
+          const iso = (anchor.takenAt ?? anchor.createdAt).toISOString();
+          snapshot = {
+            anchorMomentId: anchor.id,
+            title: input.title ?? anchor.placeName,
+            startAt: iso,
+            endAt: iso,
+            momentCount: 1,
+            stopCount: 1,
+            totalDistanceKm: 0,
+            coverMomentIds: [anchor.id],
+          };
+        }
+      }
+
+      const row = await prisma.message.create({
+        data: {
+          spaceId: ctx.space.id,
+          senderId: ctx.session.user.id,
+          type: "trip_share",
+          content: input.comment ?? "",
+          mediaSize: null,
+          fileHash: null,
+          sharePayload: snapshot as Prisma.InputJsonValue,
+        },
+      });
+
+      const message = {
+        ...row,
+        replyTo: null as ReplyPreview | null,
+        reactions: [] as ChatMessageReaction[],
+        share: await resolveShareForRow(row, liveMap),
+      };
+
+      await broadcastToSpace(ctx.space.id, "message", message);
+
+      await runAfterResponse(() =>
+        Promise.all([
+          sendPushToSpacePartner(ctx.space.id, ctx.session.user.id, (t) => ({
+            title: "Hamkke",
+            body: t("push.tripShare"),
+          })).catch(reportError("push.chat")),
+          replyAsDemoBotToChat({
+            spaceId: ctx.space.id,
+            senderId: ctx.session.user.id,
+            content: input.comment ?? "",
+            locale: ctx.locale,
+            kind: "trip_share",
+          }).catch(reportError("demo.chat")),
+        ]),
+      );
+
+      return message;
+    }),
+
   // 본인 메시지·첨부 삭제. 미디어는 다른 메시지·추억 참조가 0일 때만 R2 선삭제 후 DB 삭제.
+  // moment_share/trip_share는 원본 R2 파일을 건드리지 않는다.
   delete: spaceProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
     const deletedId = await withUploadRegistrationLock(ctx.space.id, async (tx) => {
       const message = await tx.message.findFirst({
@@ -500,7 +934,7 @@ export const chatRouter = router({
       });
       if (!message) return null;
 
-      if (message.type !== "text" && !isDemoEmail(ctx.session.user.email)) {
+      if (isDirectMediaType(message.type) && !isDemoEmail(ctx.session.user.email)) {
         await deleteUploadIfUnreferenced(
           message.content,
           ctx.space.id,
@@ -540,7 +974,7 @@ export const chatRouter = router({
             select: { userId: true, emoji: true },
           },
           replyTo: {
-            select: { id: true, senderId: true, type: true, content: true },
+            select: { id: true, senderId: true, type: true, content: true, sharePayload: true },
           },
         },
       });
@@ -555,11 +989,20 @@ export const chatRouter = router({
         nextCursor = rows[rows.length - 1]?.id;
       }
 
+      const shareTargets: Array<{ type: string; sharePayload?: unknown }> = [];
+      for (const row of rows) {
+        shareTargets.push(row);
+        if (row.replyTo) shareTargets.push(row.replyTo);
+      }
+      const momentIds = collectShareMomentIds(shareTargets);
+      const liveMomentMap = await fetchLiveMomentMap(ctx.space.id, momentIds);
+
       const messages = await Promise.all(
         rows.map(async (row) => ({
           ...row,
           content: await resolveContent(row),
-          replyTo: await formatReplyPreview(row.replyTo),
+          replyTo: await formatReplyPreview(row.replyTo, liveMomentMap),
+          share: await resolveShareForRow(row, liveMomentMap),
         })),
       );
 
