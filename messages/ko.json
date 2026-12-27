@@ -278,7 +278,18 @@
     "alreadyInMemoriesToast": "이미 추억에 있어요",
     "saveToMemoriesFailed": "추억에 담지 못했어요",
     "viewMemoriesAction": "보기",
-    "reactionFailed": "반응을 남기지 못했어요"
+    "reactionFailed": "반응을 남기지 못했어요",
+    "replyMomentShare": "공유된 추억",
+    "replyTripShare": "공유된 여행",
+    "shareMomentBadge": "추억 지도",
+    "shareTripBadge": "여행 리와인드",
+    "shareUntitledPlace": "기록된 장소",
+    "shareUntitledTrip": "우리의 여행",
+    "shareOpenOnMap": "지도에서 보기",
+    "shareOpenRewind": "리와인드 재생",
+    "shareDeletedMoment": "삭제된 추억이에요",
+    "shareDeletedTrip": "삭제된 여행이에요",
+    "shareTripStats": "사진 {count}장 · {stops}곳 · {distance}"
   },
   "memories": {
     "title": "기억",
@@ -597,7 +608,20 @@
     "mapRegionUnnamed": "기록된 곳",
     "mapViewportCount": "이 영역의 기록 {count}장",
     "mapViewportEmpty": "지도를 움직여 다른 곳의 기록을 둘러보세요",
-    "mapStripMore": "+{count}장 더 보기"
+    "mapStripMore": "+{count}장 더 보기",
+    "shareToChat": "채팅에 공유",
+    "rewindShareTrip": "이 여행 채팅에 공유",
+    "shareSheetMomentTitle": "추억을 채팅에 공유",
+    "shareSheetTripTitle": "여행 리와인드를 채팅에 공유",
+    "shareSheetDesc": "카드와 함께 짧은 한마디를 남길 수 있어요",
+    "shareCommentPlaceholder": "한마디 남기기 (선택)",
+    "shareSendAction": "채팅에 보내기",
+    "shareSending": "보내는 중...",
+    "shareFailed": "공유하지 못했어요",
+    "sharedToChatToast": "채팅에 공유했어요",
+    "goToChatAction": "채팅으로 이동",
+    "continueViewingAction": "계속 보기",
+    "shareTripSummary": "{stops}곳 · 사진 {count}장 · {distance}"
   },
   "meetups": {
     "title": "함께한 곳",

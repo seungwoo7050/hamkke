@@ -12,9 +12,13 @@ import { MemoriesTabs } from "./memories-tabs";
 
 // "기억" 탭 - 인증·페어링 가드는 layout.tsx가 맡는다.
 export default async function MemoriesPage({ searchParams }: PageProps<"/home/memories">) {
-  // 상황 카드가 "지나온"(도착한 캡슐·N년 전 오늘)이나 추가 시트(첫날 안내)로 바로 데려올 수 있게.
-  const { tab, add, flight, moment } = await searchParams;
+  // 상황 카드가 "지나온"(도착한 캡슐·N년 전 오늘)이나 추가 시트(첫날 안내), 또는
+  // 채팅 공유 카드(?moment=<id>&view=map, ?rewind=<anchorMomentId>)로 바로 데려올 수 있게.
+  const { tab, add, flight, moment, view, rewind } = await searchParams;
   const initialMomentId = typeof moment === "string" ? moment : undefined;
+  const initialView = view === "map" ? ("map" as const) : undefined;
+  const initialRewindMomentId = typeof rewind === "string" ? rewind : undefined;
+  const deepLinkKey = `${tab ?? ""}:${initialView ?? ""}:${initialMomentId ?? ""}:${initialRewindMomentId ?? ""}`;
   const t = await getTranslations("memories");
   return (
     <>
@@ -23,7 +27,12 @@ export default async function MemoriesPage({ searchParams }: PageProps<"/home/me
       </TopBar>
       <main className="flex flex-1 flex-col">
         <MemoriesTabs
-          defaultTab={tab === "past" || initialMomentId ? "past" : "upcoming"}
+          key={deepLinkKey}
+          defaultTab={
+            tab === "past" || initialMomentId || initialView === "map" || initialRewindMomentId
+              ? "past"
+              : "upcoming"
+          }
           upcoming={
             <>
               <CountdownTracker openAdd={add === "countdown"} />
@@ -38,7 +47,11 @@ export default async function MemoriesPage({ searchParams }: PageProps<"/home/me
           }
           past={
             <>
-              <MomentFeed initialMomentId={initialMomentId} />
+              <MomentFeed
+                initialMomentId={initialMomentId}
+                initialView={initialView}
+                initialRewindMomentId={initialRewindMomentId}
+              />
               <div className="border-border/60 mt-10 border-t pt-2">
                 <MeetupTimeline />
                 <FlightHistory />

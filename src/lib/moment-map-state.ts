@@ -1,3 +1,10 @@
+import {
+  buildMomentToTripStopMap,
+  segmentTravelTrips,
+  type MomentTripStopMatch,
+  type RewindMomentInput,
+} from "./travel-rewind";
+
 export type MapRewindPhase = "idle" | "traveling" | "dwelling" | "recap";
 
 /**
@@ -125,4 +132,22 @@ export function resolveRewindCloseExpandedState(opts: {
   rewindAutoExpanded: boolean;
 }): boolean {
   return opts.rewindAutoExpanded ? false : opts.expanded;
+}
+
+/**
+ * 딥링크(?rewind=<anchorMomentId>) 진입 시 해당 순간이 속한 여정(tripIndex)과 스팟(stopIndex)을 찾는다.
+ * 위치가 있는 순간이 2개 미만이거나 여정이 없으면 null을 반환한다.
+ */
+export function resolveInitialRewindLaunch(
+  points: ReadonlyArray<
+    Omit<RewindMomentInput, "lat" | "lng"> & { lat: number | null; lng: number | null }
+  >,
+  autoRewindMomentId?: string | null,
+): MomentTripStopMatch | null {
+  if (!autoRewindMomentId) return null;
+  const valid = points.filter((p): p is RewindMomentInput => p.lat !== null && p.lng !== null);
+  if (valid.length < 2) return null;
+  const trips = segmentTravelTrips(valid);
+  if (trips.length === 0) return null;
+  return buildMomentToTripStopMap(trips).get(autoRewindMomentId) ?? null;
 }

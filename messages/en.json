@@ -278,7 +278,18 @@
     "alreadyInMemoriesToast": "Already in Memories",
     "saveToMemoriesFailed": "Couldn't save to Memories",
     "viewMemoriesAction": "View",
-    "reactionFailed": "Couldn't update reaction"
+    "reactionFailed": "Couldn't update reaction",
+    "replyMomentShare": "Shared memory",
+    "replyTripShare": "Shared trip",
+    "shareMomentBadge": "Memory map",
+    "shareTripBadge": "Travel rewind",
+    "shareUntitledPlace": "Saved place",
+    "shareUntitledTrip": "Our trip",
+    "shareOpenOnMap": "View on map",
+    "shareOpenRewind": "Play rewind",
+    "shareDeletedMoment": "This memory was deleted",
+    "shareDeletedTrip": "This trip was deleted",
+    "shareTripStats": "{count, plural, one {# memory} other {# memories}} · {stops, plural, one {# stop} other {# stops}} · {distance}"
   },
   "memories": {
     "title": "Memories",
@@ -597,7 +608,20 @@
     "mapRegionUnnamed": "Saved area",
     "mapViewportCount": "{count, plural, one {# moment in this area} other {# moments in this area}}",
     "mapViewportEmpty": "Pan or zoom out to see memories here",
-    "mapStripMore": "+{count} more"
+    "mapStripMore": "+{count} more",
+    "shareToChat": "Share to chat",
+    "rewindShareTrip": "Share trip to chat",
+    "shareSheetMomentTitle": "Share memory to chat",
+    "shareSheetTripTitle": "Share travel rewind to chat",
+    "shareSheetDesc": "Add an optional note to go with the card",
+    "shareCommentPlaceholder": "Add a note (optional)",
+    "shareSendAction": "Send to chat",
+    "shareSending": "Sending...",
+    "shareFailed": "Couldn't share",
+    "sharedToChatToast": "Shared to chat",
+    "goToChatAction": "Go to chat",
+    "continueViewingAction": "Keep viewing",
+    "shareTripSummary": "{stops, plural, one {# stop} other {# stops}} · {count, plural, one {# memory} other {# memories}} · {distance}"
   },
   "meetups": {
     "title": "Places we've been",

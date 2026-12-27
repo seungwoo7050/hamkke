@@ -15,6 +15,7 @@ import {
   Pencil,
   Play,
   Route,
+  Send,
   X,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -54,6 +55,7 @@ import {
   isClusterPinSelected,
   resolveActiveCarousel,
   resolveInitialFocusId,
+  resolveInitialRewindLaunch,
   resolveRewindCloseExpandedState,
   shouldHandleMapSpaceShortcut,
   shouldRenderStaticMapLayers,
@@ -62,7 +64,9 @@ import {
   buildMomentToTripStopMap,
   clampRewindIndices,
   segmentTravelTrips,
+  type TravelTrip,
 } from "@/lib/travel-rewind";
+import { ChatShareSheet, type ChatShareTarget } from "./chat-share-sheet";
 import { useMyTimeZone, useSpace } from "./space-context";
 import {
   playShutterSound,
@@ -494,6 +498,7 @@ function AtlasViewportLayer({
 export function MomentMap({
   points,
   focusMomentId,
+  autoRewindMomentId,
   modalOpen = false,
   onFocusHandled,
   onOpenMoment,
@@ -501,6 +506,7 @@ export function MomentMap({
 }: {
   points: MapMoment[];
   focusMomentId?: string | null;
+  autoRewindMomentId?: string | null;
   modalOpen?: boolean;
   onFocusHandled?: () => void;
   onOpenMoment: (momentId: string, scopedItems?: MapMoment[]) => void;
@@ -514,8 +520,16 @@ export function MomentMap({
   const isDark = usePrefersDark();
   const tileConfig = useMemo(() => getAtlasTileConfig(isDark), [isDark]);
 
-  const [expanded, setExpanded] = useState(false);
-  const [rewindAutoExpanded, setRewindAutoExpanded] = useState(false);
+  const initialRewind = useMemo(
+    () => resolveInitialRewindLaunch(points, autoRewindMomentId),
+    [points, autoRewindMomentId],
+  );
+  const effectiveFocusMomentId =
+    focusMomentId ?? (autoRewindMomentId && !initialRewind ? autoRewindMomentId : null);
+
+  const [expanded, setExpanded] = useState(() => initialRewind !== null);
+  const [rewindAutoExpanded, setRewindAutoExpanded] = useState(() => initialRewind !== null);
+  const [shareTarget, setShareTarget] = useState<ChatShareTarget | null>(null);
   const [showRoute, setShowRoute] = useState(false);
   const [monthFilter, setMonthFilter] = useState<string>("all");
   const [togetherOnly, setTogetherOnly] = useState(false);
@@ -535,14 +549,18 @@ export function MomentMap({
     items: ValidMapMoment[];
     index: number;
   } | null>(null);
-  const [rewindPhase, setRewindPhase] = useState<RewindPhase>("idle");
-  const [rewindTripIndex, setRewindTripIndex] = useState<number | null>(null);
-  const [rewindStopIndex, setRewindStopIndex] = useState(0);
+  const [rewindPhase, setRewindPhase] = useState<RewindPhase>(() =>
+    initialRewind !== null ? "dwelling" : "idle",
+  );
+  const [rewindTripIndex, setRewindTripIndex] = useState<number | null>(
+    () => initialRewind?.tripIndex ?? null,
+  );
+  const [rewindStopIndex, setRewindStopIndex] = useState(() => initialRewind?.stopIndex ?? 0);
   const [rewindCardIndex, setRewindCardIndex] = useState(0);
   const [rewindInspectMomentId, setRewindInspectMomentId] = useState<string | null>(null);
   const [rewindMapDrifted, setRewindMapDrifted] = useState(false);
   const [rewindRecenterNonce, setRewindRecenterNonce] = useState(0);
-  const [rewindPlaying, setRewindPlaying] = useState(false);
+  const [rewindPlaying, setRewindPlaying] = useState(() => initialRewind !== null);
   const [rewindSpeed, setRewindSpeed] = useState<RewindSpeed>(1);
   const [rewindSound, setRewindSound] = useState(false);
   const [flashNonce, setFlashNonce] = useState(0);
@@ -631,8 +649,11 @@ export function MomentMap({
   );
   const momentToTripStopMap = useMemo(() => buildMomentToTripStopMap(trips), [trips]);
   const focusPoint = useMemo(
-    () => (focusMomentId ? (filteredPoints.find((p) => p.id === focusMomentId) ?? null) : null),
-    [focusMomentId, filteredPoints],
+    () =>
+      effectiveFocusMomentId
+        ? (filteredPoints.find((p) => p.id === effectiveFocusMomentId) ?? null)
+        : null,
+    [effectiveFocusMomentId, filteredPoints],
   );
   const activeRegionId =
     selectedRegionId === "all"
@@ -818,6 +839,11 @@ export function MomentMap({
       }
       return next;
     });
+  }, []);
+
+  const handleShareTrip = useCallback((trip: TravelTrip) => {
+    setRewindPlaying(false);
+    setShareTarget({ kind: "trip", trip });
   }, []);
 
   const distinctPlaceCount = useMemo(() => {
@@ -1101,7 +1127,7 @@ export function MomentMap({
   );
 
   useEffect(() => {
-    if (modalOpen) return;
+    if (modalOpen || shareTarget !== null) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const container = atlasContainerRef.current;
@@ -1182,6 +1208,7 @@ export function MomentMap({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     modalOpen,
+    shareTarget,
     expanded,
     trips,
     filteredPoints.length,
@@ -1683,21 +1710,34 @@ export function MomentMap({
                     </p>
                   )}
 
-                  {activeTripMatch && filteredPoints.length >= 2 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {activeTripMatch && filteredPoints.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
+                        }
+                        className={cn(
+                          "bg-muted/80 hover:bg-muted text-foreground inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]",
+                          isFullscreen && "md:px-2.5 md:py-1",
+                        )}
+                      >
+                        <Play className="text-primary size-2.5 fill-current" />
+                        <span>{t("mapRewindThisTrip")}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() =>
-                        handleStartRewind(activeTripMatch.tripIndex, activeTripMatch.stopIndex)
-                      }
+                      onClick={() => setShareTarget({ kind: "moment", moment: activeItem })}
                       className={cn(
-                        "bg-muted/80 hover:bg-muted text-foreground mt-1.5 inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]",
+                        "bg-muted/80 hover:bg-muted text-foreground inline-flex touch-manipulation items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors active:scale-[0.97]",
                         isFullscreen && "md:px-2.5 md:py-1",
                       )}
                     >
-                      <Play className="text-primary size-2.5 fill-current" />
-                      <span>{t("mapRewindThisTrip")}</span>
+                      <Send className="text-primary size-2.5 shrink-0" />
+                      <span>{t("shareToChat")}</span>
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 <div
@@ -1861,6 +1901,7 @@ export function MomentMap({
               onToggleSound={() => setRewindSound((s) => !s)}
               onReplay={() => handleStartRewind(safeTripIndex, 0)}
               onClose={handleCloseRewind}
+              onShareTrip={handleShareTrip}
               onOpenStopMoment={(stop, momentId) =>
                 onOpenMoment(momentId ?? stop.coverMoment.id, stop.moments)
               }
@@ -1897,6 +1938,7 @@ export function MomentMap({
             onToggleSound={() => setRewindSound((s) => !s)}
             onReplay={() => handleStartRewind(safeTripIndex, 0)}
             onClose={handleCloseRewind}
+            onShareTrip={handleShareTrip}
             onOpenStopMoment={(stop, momentId) =>
               onOpenMoment(momentId ?? stop.coverMoment.id, stop.moments)
             }
@@ -2016,6 +2058,12 @@ export function MomentMap({
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+
+      <ChatShareSheet
+        target={shareTarget}
+        timeZone={userTimeZone}
+        onClose={() => setShareTarget(null)}
+      />
     </>
   );
 }

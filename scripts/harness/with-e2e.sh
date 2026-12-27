@@ -33,6 +33,12 @@ if ! has_env_key NEXT_PUBLIC_SUPABASE_URL; then
   export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="placeholder"
   export SUPABASE_SECRET_KEY="placeholder"
 fi
+if ! has_env_key R2_BUCKET_NAME; then
+  export R2_ACCOUNT_ID="placeholder"
+  export R2_ACCESS_KEY_ID="placeholder"
+  export R2_SECRET_ACCESS_KEY="placeholder"
+  export R2_BUCKET_NAME="placeholder"
+fi
 
 (
   cd "$root" &&

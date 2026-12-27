@@ -4,6 +4,7 @@ import {
   isClusterPinSelected,
   resolveActiveCarousel,
   resolveInitialFocusId,
+  resolveInitialRewindLaunch,
   resolveRewindCloseExpandedState,
   shouldHandleMapSpaceShortcut,
   shouldPreservePausedDwellingCamera,
@@ -255,6 +256,41 @@ describe("moment-map-state", () => {
       expect(resolveRewindCloseExpandedState({ expanded: false, rewindAutoExpanded: false })).toBe(
         false,
       );
+    });
+  });
+
+  describe("resolveInitialRewindLaunch", () => {
+    const base = {
+      uploaderId: "u1",
+      mediaKind: "image" as const,
+      mediaUrl: "moments/s/1.jpg",
+      caption: null,
+      createdAt: "2026-05-01T00:00:00.000Z",
+    };
+
+    it("유효한 앵커 momentId가 속한 tripIndex와 stopIndex를 반환한다", () => {
+      const points = [
+        {
+          ...base,
+          id: "m1",
+          lat: 37.5512,
+          lng: 126.9882,
+          placeName: "남산",
+          takenAt: "2026-05-01T03:00:00.000Z",
+        },
+        {
+          ...base,
+          id: "m2",
+          lat: 37.5446,
+          lng: 127.056,
+          placeName: "성수",
+          takenAt: "2026-05-01T05:00:00.000Z",
+        },
+      ];
+      expect(resolveInitialRewindLaunch(points, "m2")).toEqual({ tripIndex: 0, stopIndex: 1 });
+      expect(resolveInitialRewindLaunch(points, "missing")).toBeNull();
+      expect(resolveInitialRewindLaunch(points.slice(0, 1), "m1")).toBeNull();
+      expect(resolveInitialRewindLaunch(points, null)).toBeNull();
     });
   });
 });

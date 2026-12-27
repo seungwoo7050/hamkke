@@ -131,7 +131,15 @@ function formatVideoDuration(sec: number) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function MomentFeed({ initialMomentId }: { initialMomentId?: string } = {}) {
+export function MomentFeed({
+  initialMomentId,
+  initialView,
+  initialRewindMomentId,
+}: {
+  initialMomentId?: string;
+  initialView?: "map";
+  initialRewindMomentId?: string;
+} = {}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { currentUserId } = useSpace();
@@ -144,10 +152,14 @@ export function MomentFeed({ initialMomentId }: { initialMomentId?: string } = {
   const fmt = useFormat();
 
   const [addOpen, setAddOpen] = useState(false);
-  const [view, setView] = useState<ViewMode>("story");
+  const [view, setView] = useState<ViewMode>(() =>
+    initialView === "map" || Boolean(initialRewindMomentId) ? "map" : "story",
+  );
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("needsReview");
   const [sort, setSort] = useState<SortMode>("takenAt");
-  const [focusMomentId, setFocusMomentId] = useState<string | null>(null);
+  const [focusMomentId, setFocusMomentId] = useState<string | null>(() =>
+    initialView === "map" && initialMomentId ? initialMomentId : null,
+  );
   const [lightboxState, setLightboxState] = useState<{
     items: EditableMoment[];
     index: number;
@@ -488,10 +500,10 @@ export function MomentFeed({ initialMomentId }: { initialMomentId?: string } = {
   );
 
   const initialLightboxState = useMemo(() => {
-    if (!initialMomentId || dismissedInitialMoment) return null;
+    if (!initialMomentId || initialView === "map" || dismissedInitialMoment) return null;
     const idx = moments.findIndex((m) => m.id === initialMomentId);
     return idx >= 0 ? { items: moments, index: idx } : null;
-  }, [initialMomentId, dismissedInitialMoment, moments]);
+  }, [initialMomentId, initialView, dismissedInitialMoment, moments]);
 
   const activeLightboxState = lightboxState ?? initialLightboxState;
 
@@ -1090,6 +1102,7 @@ export function MomentFeed({ initialMomentId }: { initialMomentId?: string } = {
           <MomentMap
             points={mapQuery.data ?? []}
             focusMomentId={focusMomentId}
+            autoRewindMomentId={initialRewindMomentId ?? null}
             modalOpen={lightboxState !== null || editing !== null}
             onFocusHandled={() => setFocusMomentId(null)}
             onOpenMoment={openMapLightbox}

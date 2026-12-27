@@ -115,3 +115,37 @@ export async function shareLocation(userId: string, latitude: number, longitude:
 export async function setUserCreatedAt(userId: string, isoDate: string) {
   await pool.query(`UPDATE "User" SET "createdAt" = $1 WHERE id = $2`, [new Date(isoDate), userId]);
 }
+
+/** E2E 지도·리와인드·공유 카드 검증용으로 위치가 있는 Moment 행을 직접 시드한다. */
+export async function insertMoment(params: {
+  spaceId: string;
+  uploaderId: string;
+  mediaUrl: string;
+  thumbUrl?: string | null;
+  mediaKind?: "image" | "video";
+  caption?: string | null;
+  placeName?: string | null;
+  lat: number;
+  lng: number;
+  takenAt: Date;
+}) {
+  const momentId = id();
+  await pool.query(
+    `INSERT INTO "Moment" (id, "spaceId", "uploaderId", "mediaUrl", "thumbUrl", "mediaKind", caption, "placeName", lat, lng, "takenAt", "takenAtPrecision")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'exact')`,
+    [
+      momentId,
+      params.spaceId,
+      params.uploaderId,
+      params.mediaUrl,
+      params.thumbUrl ?? null,
+      params.mediaKind ?? "image",
+      params.caption ?? null,
+      params.placeName ?? null,
+      params.lat,
+      params.lng,
+      params.takenAt,
+    ],
+  );
+  return momentId;
+}

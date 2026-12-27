@@ -10,9 +10,12 @@ import {
   ArrowDown,
   ArrowUp,
   BookmarkPlus,
+  ChevronRight,
+  Film,
   Heart,
   ImagePlus,
   Loader2,
+  MapPin,
   Mic,
   Play,
   Plus,
@@ -46,7 +49,8 @@ import {
   type ChatMessageReaction,
   type ChatReactionEmoji,
 } from "@/lib/chat-reactions";
-import { daysBetween, todayIn } from "@/lib/datetime";
+import { buildMomentShareDeepLink, buildTripShareDeepLink } from "@/lib/chat-share";
+import { daysBetween, momentYmd, todayIn } from "@/lib/datetime";
 import {
   SPRING_BOUNCY,
   SPRING_SNAPPY,
@@ -130,6 +134,7 @@ function normalizeBroadcastMessage(payload: ChatMessage): ChatMessage {
     readAt: payload.readAt ? new Date(payload.readAt) : null,
     reactions: payload.reactions ?? [],
     replyTo: payload.replyTo ?? null,
+    share: payload.share ?? null,
   };
 }
 
@@ -1162,6 +1167,15 @@ export function ChatView() {
     await chatQuery.fetchNextPage();
   }
 
+  function replyTypeFallbackLabel(type: string) {
+    if (type === "image") return t("replyPhoto");
+    if (type === "video") return t("replyVideo");
+    if (type === "voice") return t("replyVoice");
+    if (type === "moment_share") return t("replyMomentShare");
+    if (type === "trip_share") return t("replyTripShare");
+    return t("replyVoice");
+  }
+
   const lastReadMineId = [...messages]
     .reverse()
     .find((m) => m.senderId === currentUserId && m.readAt)?.id;
@@ -1306,11 +1320,7 @@ export function ChatView() {
                                 >
                                   <span className="min-w-0 flex-1 truncate">
                                     {message.replyTo.previewText ??
-                                      (message.replyTo.type === "image"
-                                        ? t("replyPhoto")
-                                        : message.replyTo.type === "video"
-                                          ? t("replyVideo")
-                                          : t("replyVoice"))}
+                                      replyTypeFallbackLabel(message.replyTo.type)}
                                   </span>
                                 </div>
                               )}
@@ -1362,6 +1372,246 @@ export function ChatView() {
                                 className={corners}
                               />
                             </div>
+                          ) : message.type === "moment_share" &&
+                            message.share?.kind === "moment" ? (
+                            (() => {
+                              const share = message.share;
+                              const dateLabel = share.takenAt
+                                ? fmt.ymd(momentYmd(share.takenAt, share.takenAtPrecision, myTz), {
+                                    year: true,
+                                  })
+                                : null;
+                              const cardBody = (
+                                <>
+                                  <div className="bg-muted relative h-36 w-full overflow-hidden">
+                                    {share.thumbUrl ? (
+                                      share.thumbIsVideo ? (
+                                        <video
+                                          src={share.thumbUrl}
+                                          muted
+                                          playsInline
+                                          preload="metadata"
+                                          className="size-full object-cover"
+                                        />
+                                      ) : (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img
+                                          src={share.thumbUrl}
+                                          alt={share.placeName ?? t("shareUntitledPlace")}
+                                          className="size-full object-cover"
+                                        />
+                                      )
+                                    ) : (
+                                      <span className="text-muted-foreground grid size-full place-items-center">
+                                        <MapPin className="size-6 opacity-60" />
+                                      </span>
+                                    )}
+                                    <span className="bg-background/90 text-foreground absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md">
+                                      <MapPin className="text-primary size-3" />
+                                      {t("shareMomentBadge")}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-col gap-1 p-3 text-left">
+                                    <p className="text-foreground truncate text-sm font-semibold">
+                                      {share.placeName?.trim() || t("shareUntitledPlace")}
+                                    </p>
+                                    {dateLabel && (
+                                      <p className="text-muted-foreground text-[11px] tabular-nums">
+                                        {dateLabel}
+                                      </p>
+                                    )}
+                                    {share.caption && (
+                                      <p className="text-muted-foreground line-clamp-2 text-xs">
+                                        {share.caption}
+                                      </p>
+                                    )}
+                                    {share.comment && (
+                                      <p className="text-foreground mt-1 border-t border-black/6 pt-1.5 text-xs leading-relaxed dark:border-white/10">
+                                        {share.comment}
+                                      </p>
+                                    )}
+                                    <div className="mt-1 flex items-center justify-between pt-0.5 text-xs font-semibold">
+                                      <span
+                                        className={
+                                          share.isDeleted
+                                            ? "text-muted-foreground font-normal"
+                                            : "text-primary"
+                                        }
+                                      >
+                                        {share.isDeleted
+                                          ? t("shareDeletedMoment")
+                                          : t("shareOpenOnMap")}
+                                      </span>
+                                      {!share.isDeleted && (
+                                        <ChevronRight className="text-primary size-3.5" />
+                                      )}
+                                    </div>
+                                  </div>
+                                </>
+                              );
+
+                              if (share.isDeleted) {
+                                return (
+                                  <div
+                                    onClick={() =>
+                                      setActiveMessageId((prev) =>
+                                        prev === message.id ? null : message.id,
+                                      )
+                                    }
+                                    className={cn(
+                                      "border-border/80 bg-card/70 w-64 cursor-pointer overflow-hidden rounded-2xl border opacity-75",
+                                      corners,
+                                    )}
+                                  >
+                                    {cardBody}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    router.push(buildMomentShareDeepLink(share.momentId))
+                                  }
+                                  className={cn(
+                                    "border-border/80 bg-card shadow-soft hover:bg-card/90 w-64 touch-manipulation overflow-hidden rounded-2xl border text-left transition-transform active:scale-[0.99]",
+                                    corners,
+                                  )}
+                                >
+                                  {cardBody}
+                                </button>
+                              );
+                            })()
+                          ) : message.type === "trip_share" && message.share?.kind === "trip" ? (
+                            (() => {
+                              const share = message.share;
+                              const sYmd = momentYmd(new Date(share.startAt), "exact", myTz);
+                              const eYmd = momentYmd(new Date(share.endAt), "exact", myTz);
+                              const sStr = fmt.ymd(sYmd, { year: true });
+                              const eStr = fmt.ymd(eYmd, { year: sYmd.y !== eYmd.y });
+                              const dateRange =
+                                sYmd.y === eYmd.y && sYmd.m === eYmd.m && sYmd.d === eYmd.d
+                                  ? sStr
+                                  : `${sStr} – ${eStr}`;
+
+                              const cardBody = (
+                                <>
+                                  {share.thumbs.length > 0 ? (
+                                    <div
+                                      className={cn(
+                                        "bg-muted relative grid h-28 w-full gap-0.5 overflow-hidden",
+                                        share.thumbs.length === 1
+                                          ? "grid-cols-1"
+                                          : share.thumbs.length === 2
+                                            ? "grid-cols-2"
+                                            : "grid-cols-3",
+                                      )}
+                                    >
+                                      {share.thumbs.map((thumb) => (
+                                        <div
+                                          key={thumb.momentId}
+                                          className="relative size-full overflow-hidden"
+                                        >
+                                          {thumb.isVideo ? (
+                                            <span className="grid size-full place-items-center bg-zinc-900 text-zinc-50">
+                                              <Film className="size-4 opacity-80" />
+                                            </span>
+                                          ) : (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img
+                                              src={thumb.url}
+                                              alt=""
+                                              className="size-full object-cover"
+                                            />
+                                          )}
+                                        </div>
+                                      ))}
+                                      <span className="bg-background/90 text-foreground absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md">
+                                        <Play className="text-primary size-2.5 fill-current" />
+                                        {t("shareTripBadge")}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="bg-muted flex items-center gap-1.5 px-3 py-2.5">
+                                      <Play className="text-muted-foreground size-3.5" />
+                                      <span className="text-muted-foreground text-[11px] font-semibold">
+                                        {t("shareTripBadge")}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="flex flex-col gap-1 p-3 text-left">
+                                    <p className="text-foreground truncate text-sm font-semibold">
+                                      {share.title?.trim() || t("shareUntitledTrip")}
+                                    </p>
+                                    <p className="text-muted-foreground text-[11px] tabular-nums">
+                                      {dateRange}
+                                    </p>
+                                    <p className="text-muted-foreground text-xs tabular-nums">
+                                      {t("shareTripStats", {
+                                        count: share.momentCount,
+                                        stops: share.stopCount,
+                                        distance: fmt.distance(Math.round(share.totalDistanceKm)),
+                                      })}
+                                    </p>
+                                    {share.comment && (
+                                      <p className="text-foreground mt-1 border-t border-black/6 pt-1.5 text-xs leading-relaxed dark:border-white/10">
+                                        {share.comment}
+                                      </p>
+                                    )}
+                                    <div className="mt-1 flex items-center justify-between pt-0.5 text-xs font-semibold">
+                                      <span
+                                        className={
+                                          share.isDeleted
+                                            ? "text-muted-foreground font-normal"
+                                            : "text-primary"
+                                        }
+                                      >
+                                        {share.isDeleted
+                                          ? t("shareDeletedTrip")
+                                          : t("shareOpenRewind")}
+                                      </span>
+                                      {!share.isDeleted && (
+                                        <ChevronRight className="text-primary size-3.5" />
+                                      )}
+                                    </div>
+                                  </div>
+                                </>
+                              );
+
+                              if (share.isDeleted) {
+                                return (
+                                  <div
+                                    onClick={() =>
+                                      setActiveMessageId((prev) =>
+                                        prev === message.id ? null : message.id,
+                                      )
+                                    }
+                                    className={cn(
+                                      "border-border/80 bg-card/70 w-64 cursor-pointer overflow-hidden rounded-2xl border opacity-75",
+                                      corners,
+                                    )}
+                                  >
+                                    {cardBody}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    router.push(buildTripShareDeepLink(share.anchorMomentId))
+                                  }
+                                  className={cn(
+                                    "border-border/80 bg-card shadow-soft hover:bg-card/90 w-64 touch-manipulation overflow-hidden rounded-2xl border text-left transition-transform active:scale-[0.99]",
+                                    corners,
+                                  )}
+                                >
+                                  {cardBody}
+                                </button>
+                              );
+                            })()
                           ) : (
                             <div
                               onClick={() =>
@@ -1403,11 +1653,7 @@ export function ChatView() {
                                     </span>
                                     <span className="opacity-85">
                                       {message.replyTo.previewText ??
-                                        (message.replyTo.type === "image"
-                                          ? t("replyPhoto")
-                                          : message.replyTo.type === "video"
-                                            ? t("replyVideo")
-                                            : t("replyVoice"))}
+                                        replyTypeFallbackLabel(message.replyTo.type)}
                                     </span>
                                   </span>
                                 </button>
@@ -1555,7 +1801,10 @@ export function ChatView() {
                                       setActiveMessageId(null);
                                       setDeletingMessage({
                                         id: message.id,
-                                        isMedia: message.type !== "text",
+                                        isMedia:
+                                          message.type === "image" ||
+                                          message.type === "video" ||
+                                          message.type === "voice",
                                       });
                                     }}
                                   >
@@ -1766,11 +2015,13 @@ export function ChatView() {
               <p className="text-muted-foreground truncate">
                 {replyingTo.type === "text"
                   ? replyingTo.content
-                  : replyingTo.type === "image"
-                    ? t("replyPhoto")
-                    : replyingTo.type === "video"
-                      ? t("replyVideo")
-                      : t("replyVoice")}
+                  : replyingTo.share?.kind === "moment"
+                    ? (replyingTo.share.comment ??
+                      replyingTo.share.placeName ??
+                      t("replyMomentShare"))
+                    : replyingTo.share?.kind === "trip"
+                      ? (replyingTo.share.comment ?? replyingTo.share.title ?? t("replyTripShare"))
+                      : replyTypeFallbackLabel(replyingTo.type)}
               </p>
             </div>
             <Button

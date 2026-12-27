@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Send,
   Volume2,
   VolumeX,
   X,
@@ -1150,11 +1151,13 @@ function RewindRecapCard({
   variant,
   onReplay,
   onClose,
+  onShareTrip,
 }: {
   trip: TravelTrip;
   variant: "mobile" | "desktop";
   onReplay: () => void;
   onClose: () => void;
+  onShareTrip?: (trip: TravelTrip) => void;
 }) {
   const t = useTranslations("moments");
   const fmt = useFormat();
@@ -1228,7 +1231,19 @@ function RewindRecapCard({
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {onShareTrip && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="flex-1 rounded-xl"
+              onClick={() => onShareTrip(trip)}
+            >
+              <Send className="size-3.5" />
+              {t("rewindShareTrip")}
+            </Button>
+          )}
           <Button type="button" size="sm" className="flex-1 rounded-xl" onClick={() => onReplay()}>
             <RotateCcw className="size-3.5" />
             {t("rewindReplay")}
@@ -1277,6 +1292,7 @@ export function RewindOverlay({
   onToggleSound,
   onReplay,
   onClose,
+  onShareTrip,
   onOpenStopMoment,
 }: {
   trips: TravelTrip[];
@@ -1308,6 +1324,7 @@ export function RewindOverlay({
   onToggleSound: () => void;
   onReplay: () => void;
   onClose: () => void;
+  onShareTrip?: (trip: TravelTrip) => void;
   onOpenStopMoment: (stop: TripStop, momentId?: string) => void;
 }) {
   const t = useTranslations("moments");
@@ -1482,7 +1499,13 @@ export function RewindOverlay({
             transition={SPRING_GENTLE}
             className="pointer-events-auto absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[410] md:hidden"
           >
-            <RewindRecapCard trip={trip} variant="mobile" onReplay={onReplay} onClose={onClose} />
+            <RewindRecapCard
+              trip={trip}
+              variant="mobile"
+              onReplay={onReplay}
+              onClose={onClose}
+              onShareTrip={onShareTrip}
+            />
           </motion.div>
         )}
       </AnimatePresence>
@@ -1598,6 +1621,18 @@ export function RewindOverlay({
                 >
                   {speed}x
                 </button>
+
+                {onShareTrip && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("rewindShareTrip")}
+                    onClick={() => onShareTrip(trip)}
+                  >
+                    <Send className="size-3.5" />
+                  </Button>
+                )}
 
                 <Button
                   type="button"
@@ -1747,6 +1782,7 @@ export function RewindDesktopStagePanel({
   onToggleSound,
   onReplay,
   onClose,
+  onShareTrip,
   onOpenStopMoment,
 }: {
   trips: TravelTrip[];
@@ -1773,6 +1809,7 @@ export function RewindDesktopStagePanel({
   onToggleSound: () => void;
   onReplay: () => void;
   onClose: () => void;
+  onShareTrip?: (trip: TravelTrip) => void;
   onOpenStopMoment: (stop: TripStop, momentId?: string) => void;
 }) {
   const t = useTranslations("moments");
@@ -1839,15 +1876,29 @@ export function RewindDesktopStagePanel({
           </span>
         </div>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("rewindClose")}
-          onClick={onClose}
-        >
-          <X className="size-4" />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onShareTrip && phase !== "recap" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={t("rewindShareTrip")}
+              onClick={() => onShareTrip(trip)}
+            >
+              <Send className="size-3.5" />
+              <span>{t("rewindShareTrip")}</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("rewindClose")}
+            onClick={onClose}
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
       </div>
 
       {/* 메인 스토리 스테이지 */}
@@ -2028,6 +2079,7 @@ export function RewindDesktopStagePanel({
                 variant="desktop"
                 onReplay={onReplay}
                 onClose={onClose}
+                onShareTrip={onShareTrip}
               />
             </motion.div>
           )}
